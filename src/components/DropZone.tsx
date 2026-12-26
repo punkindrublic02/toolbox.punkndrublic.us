@@ -12,7 +12,7 @@ const baseStyle = {
   borderRadius: 2,
   borderColor: "#eeeeee",
   borderStyle: "dashed",
-  backgroundColor: "#fafafa",
+  backgroundColor: "#000000",
   color: "#bdbdbd",
   outline: "none",
   transition: "border .24s ease-in-out",

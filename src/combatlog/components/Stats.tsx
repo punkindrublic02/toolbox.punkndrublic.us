@@ -43,6 +43,7 @@ import {
   isoDamageMultiplierStats,
   apexMitigationTotal,
   apexMitigationStats,
+  getStats,
 } from "../util/combatLogStats";
 import { CombatLogTable } from "./CombatLogTable";
 import { shortNumber } from "../util/format";
@@ -54,9 +55,9 @@ export interface StatsProps {
   raw_json: boolean;
 }
 
-const formatPercentage = (x: number) => (isNaN(x) ? "" : `${(100 * x).toFixed(3)}%`);
-const formatMultiplier = (x: number) => (isNaN(x) ? "" : `${x.toFixed(4)}`);
-const formatNumber = (x: number) => (isNaN(x) ? "" : shortNumber(x));
+const formatPercentage = (x: number) => (!Number.isFinite(x) ? "" : `${(100 * x).toFixed(3)}%`);
+const formatMultiplier = (x: number) => (!Number.isFinite(x) ? "" : `${x.toFixed(4)}`);
+const formatNumber = (x: number) => (!Number.isFinite(x) ? "" : shortNumber(x));
 
 interface TableProps {
   ship: CombatLogShip;
@@ -73,7 +74,7 @@ const row = (s: CombatLogStats, format: (x: number) => string) => [
 
 const rowWithTf = (s: CombatLogStats, f: (x: number) => number, format: (x: number) => string) => {
   const min = f(s.min);
-  const max = f(s.min);
+  const max = f(s.max);
   const avg = s.count > 0 ? f(s.sum / s.count) : NaN;
   return [
     formatNumber(s.count),
@@ -86,9 +87,36 @@ const rowWithTf = (s: CombatLogStats, f: (x: number) => number, format: (x: numb
 const Content = ({ ship, parsedData, raw_json }: TableProps) => {
   const avgIsoMultiplier = average(isoDamageMultiplierStats(ship, parsedData));
   const avgApexMitigation = average(apexMitigationStats(ship, parsedData));
+  const shipStats = parsedData.stats.ships[ship.shipId];
+  const channels = [
+    { label: "Standard", damage: (x: DamageSample) => x.std_damage, mitigated: (x: DamageSample) => x.std_mitigated },
+    { label: "Isolytic", damage: (x: DamageSample) => x.iso_damage, mitigated: (x: DamageSample) => x.iso_mitigated },
+    { label: "Polaron", damage: (x: DamageSample) => x.polaron_damage, mitigated: (x: DamageSample) => x.polaron_mitigated },
+    { label: "Infusion", damage: (x: DamageSample) => x.infusion_damage, mitigated: (x: DamageSample) => x.infusion_mitigated },
+  ];
 
   return (
     <>
+      <Grid size={{ xs: 12 }}>
+        <h2>Damage breakdown</h2>
+        {([['Outgoing', shipStats.damageOut, shipStats.hullMeltOut ?? []], ['Incoming', shipStats.damageIn, shipStats.hullMeltIn ?? []]] as const).map(([direction, samples, melts]) => (
+          <React.Fragment key={direction}>
+            <h3>{direction} damage</h3>
+            <CombatLogTable raw_json={raw_json} columns={[
+              { label: 'Channel', align: 'left' },
+              { label: 'Hits', align: 'right' },
+              { label: 'Generated', align: 'right' },
+              { label: 'Mitigated', align: 'right' },
+              { label: 'Mitigation %', align: 'right' },
+            ]} data={channels.map(({label, damage, mitigated}) => {
+              const generated = getStats(samples, () => true, damage).sum;
+              const blocked = getStats(samples, () => true, mitigated).sum;
+              return { cells: [label, formatNumber(samples.filter(x => damage(x) >= 1).length), formatNumber(generated), formatNumber(blocked), formatPercentage(generated >= 1 ? blocked / generated : NaN)] };
+            }).concat(melts.length ? [{ cells: ['Hull melt', formatNumber(melts.length), formatNumber(melts.reduce((sum, x) => sum + x.melt_hhp, 0)), formatNumber(melts.reduce((sum, x) => sum + x.melt_mitigated_hhp, 0)), formatPercentage(melts.reduce((sum, x) => sum + x.melt_mitigated_hhp, 0) / melts.reduce((sum, x) => sum + x.melt_hhp, 0))] }] : [])} />
+            <p>Total generated damage: {formatNumber(getStats(samples, () => true, x => x.hhp + x.shp + x.std_mitigated + x.iso_mitigated + x.apex_mitigated + x.polaron_mitigated + x.infusion_mitigated).sum + melts.reduce((sum, x) => sum + x.melt_hhp, 0))} · Shield damage: {formatNumber(getStats(samples, () => true, x => x.shp).sum)} · Hull damage: {formatNumber(getStats(samples, () => true, x => x.hhp).sum + melts.reduce((sum, x) => sum + x.damage_taken_hhp, 0))} · Apex mitigated: {formatNumber(getStats(samples, () => true, x => x.apex_mitigated).sum)}</p>
+          </React.Fragment>
+        ))}
+      </Grid>
       <Grid size={{ xs: 12 }}>
         <h2>Standard damage</h2>
         <CombatLogTable
@@ -154,21 +182,22 @@ const Content = ({ ship, parsedData, raw_json }: TableProps) => {
           data={[
             {
               cells: [
-                "Iso damage multiplier: (iso damage / std damage)",
+                "Observed ISO/std damage ratio: (logged iso damage / logged standard damage)",
                 ...row(isoDamageMultiplierStats(ship, parsedData), formatMultiplier),
               ],
             },
           ]}
         ></CombatLogTable>
         <p>
-          The final isolitic damage multiplier depends on the isolitic damage bonus and isolitic
-          cascade bonus. Here are different combinations of the two stats that lead to the observed
-          average total multiplier of {formatMultiplier(avgIsoMultiplier)}:
+          This is an observed battle-log ratio, not a complete STFC isolytic buff multiplier. It
+          compares logged isolytic damage against logged standard damage after all visible battle
+          effects have already shaped the attack stream. Here are different bonus/cascade mixes that
+          could produce the observed average ratio of {formatMultiplier(avgIsoMultiplier)}:
         </p>
         <CombatLogTable
           raw_json={raw_json}
           columns={[
-            { label: "Iso damage multiplier", align: "left" },
+            { label: "Observed ISO/std ratio", align: "left" },
             { label: "Iso damage bonus", align: "left" },
             { label: "Iso cascade bonus", align: "left" },
           ]}
@@ -195,6 +224,15 @@ const Content = ({ ship, parsedData, raw_json }: TableProps) => {
             { label: "Max", align: "left" },
           ]}
           data={[
+            ...(["polaron", "infusion"] as const).map((channel) => {
+              const values = getStats(shipStats.damageIn, (sample) => sample[`${channel}_damage`] >= 1, (sample) => sample[`${channel}_mitigated`] / sample[`${channel}_damage`]);
+              return {
+                cells: [
+                  `${channel === "polaron" ? "Polaron" : "Infusion"} mitigation`,
+                  ...row(values, formatPercentage),
+                ],
+              };
+            }),
             {
               cells: [
                 "Std mitigation: (std mitigated damage / std damage)",

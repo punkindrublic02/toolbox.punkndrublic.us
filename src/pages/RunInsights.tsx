@@ -21,9 +21,12 @@ import CompareArrowsIcon from "@mui/icons-material/CompareArrows";
 
 import { Frame } from "../components/Frame";
 import { GameAssetAvatar } from "../components/GameAssetAvatar";
-import { LOCAL_SYNC_BASE_URL } from "../combatlog/components/CombatLog";
+import { LOCAL_SYNC_BASE_URL, fetchWithTransientRetry } from "../combatlog/components/CombatLog";
 import type { GameData } from "../combatlog/util/gameData";
 import { resolveOfficerAsset, resolveShipAsset } from "../util/gameAssets";
+import { Autocomplete } from "@mui/material";
+
+
 
 type BattleRun = {
   run_id: string;
@@ -31,11 +34,21 @@ type BattleRun = {
   crew_label: string;
   bridge_officers: string;
   below_deck_officers: string;
+  forbidden_tech_label: string | null;
+  chaos_tech_label: string | null;
+  projectile_label: string | null;
+  active_boosts_label: string | null;
+  setup_tech_label: string | null;
+  has_captured_tech: boolean;
+  avg_forbidden_tech_rating: number | null;
+  tech_snapshot_confidence: string | null;
+  tech_snapshot_age_days: number | null;
   player_name: string;
   ship_name: string;
   ship_level: number | null;
   fleet_grade: number | null;
   battle_type: string | null;
+  encounter_family: string | null;
   target_family: string | null;
   target_level: number | null;
   first_seen: string | null;
@@ -45,7 +58,9 @@ type BattleRun = {
   avg_damage_dealt: number | null;
   avg_damage_taken: number | null;
   avg_net_hull_damage_after_repairs: number | null;
+  avg_player_initial_hhp: number | null;
   avg_player_final_hhp: number | null;
+  avg_player_max_hhp: number | null;
   win_count: number;
   loss_count: number;
   death_count: number;
@@ -54,7 +69,11 @@ type BattleRun = {
   survival_rate: number | null;
   avg_damage_exchange_ratio: number | null;
   avg_mitigation_pct: number | null;
+  avg_iso_mitigation_pct: number | null;
+  avg_apex_mitigation_pct: number | null;
   avg_crit_rate: number | null;
+  avg_crit_rate_taken: number | null;
+  avg_attacks_taken: number | null;
   avg_hull_repair_per_round: number | null;
   avg_encounter_score: number | null;
   score_basis: string | null;
@@ -67,14 +86,32 @@ type BattleRun = {
     avg_rounds_delta_pct: number | null;
     avg_net_hull_damage_delta_pct: number | null;
     avg_score_delta_pct: number | null;
+    avg_damage_exchange_delta_pct: number | null;
+    avg_crit_rate_taken_delta_pct: number | null;
+    avg_apex_mitigation_delta_pct: number | null;
     win_rate_delta_pct: number | null;
     survival_rate_delta_pct: number | null;
     loss_count: number;
     death_count: number;
+    forbidden_tech_label: string | null;
+    chaos_tech_label: string | null;
+    projectile_label: string | null;
+    active_boosts_label: string | null;
+    setup_tech_label: string | null;
+    avg_forbidden_tech_rating: number | null;
   };
   estimated_kills_remaining: null | {
     expected: number;
     conservative: number;
+    observed_kills?: number;
+    observed_battles?: number;
+    avg_net_hull_per_successful_kill?: number | null;
+    worst_net_hull_per_successful_kill?: number | null;
+    avg_max_hull?: number | null;
+    avg_initial_hull?: number | null;
+    avg_final_hull?: number | null;
+    reliability?: "unsafe" | "very low" | "low" | "medium" | "high" | string;
+    warnings?: string[];
     basis: string;
   };
 };
@@ -164,20 +201,140 @@ function signedDelta(value: number | null, direction: "higher" | "lower") {
   return { label: formatted, good };
 }
 
-function killEstimateLabel(value: number) {
-  if (value >= 1000) return "1,000+";
-  if (value >= 750) return `${Math.round(value)}+`;
-  return String(Math.round(value));
+function killProjectionLabel(value: number | null | undefined) {
+  if (!Number.isFinite(Number(value))) return "n/a";
+  const rounded = Math.max(0, Math.round(Number(value)));
+  if (rounded > 300) return "300+ theoretical";
+  return String(rounded);
+}
+
+function projectionSeverity(projection: BattleRun["estimated_kills_remaining"]) {
+  if (!projection) return "info";
+  if (projection.reliability === "unsafe") return "error";
+  if (projection.reliability === "very low" || projection.reliability === "low") return "warning";
+  return "info";
+}
+
+function projectionSummary(run: BattleRun) {
+  const projection = run.estimated_kills_remaining;
+  if (!projection) return null;
+  const observed = projection.observed_kills ?? run.target_killed_count;
+  const battles = projection.observed_battles ?? run.battles;
+  const conservative = killProjectionLabel(projection.conservative);
+  const expected = killProjectionLabel(projection.expected);
+  const hull = compactNumber(projection.avg_net_hull_per_successful_kill ?? run.avg_net_hull_damage_after_repairs);
+  const warningSet = new Set(projection.warnings ?? []);
+
+  if (projection.reliability === "unsafe" || runHasFailure(run)) {
+    return `Observed ${observed}/${battles} kills, but this is unsafe for farming because ${failureText(run) || "the run contains failed or destroyed battles"}. Do not use the projected count as a recommendation.`;
+  }
+
+  const caveat = warningSet.has("large_extrapolation") || warningSet.has("tiny_hull_loss_per_kill")
+    ? " The projection is capped because the observed hull loss is tiny compared with total hull."
+    : "";
+
+  return `Observed ${observed}/${battles} kills. Full-hull projection: ${conservative}-${expected} kills using ${hull} average net hull per successful kill.${caveat}`;
 }
 
 function scoreBasisText(run: BattleRun) {
+  if (isPvpRun(run)) {
+    return "PvP score prioritizes win/loss, positive damage trade, survival cost, mitigation/APEX, crit pressure taken, and repeatability. Rounds are only a minor tie-breaker.";
+  }
   if (run.battle_type === "hostile" || !run.battle_type) {
     return "Combat-efficiency score combines damage per attack, trade ratio, crit rate, ISO mitigation, repair per round, and damage taken per round.";
   }
   return run.score_basis || "Combat-efficiency score is weighted for this encounter type.";
 }
 
+function isPvpRun(run: BattleRun) {
+  return String(run.battle_type ?? run.encounter_family ?? "").toLowerCase() === "pvp";
+}
+
+function pvpHasFailure(run: BattleRun) {
+  return run.loss_count > 0 || run.death_count > 0 || (run.win_rate !== null && run.win_rate < 0.999) || (run.survival_rate !== null && run.survival_rate < 0.999);
+}
+
+function pvpTradeScore(run: BattleRun) {
+  const win = Number(run.win_rate ?? 0);
+  const survival = Number(run.survival_rate ?? 0);
+  const trade = Number(run.avg_damage_exchange_ratio ?? 0);
+  const netHull = Math.max(0, Number(run.avg_net_hull_damage_after_repairs ?? run.avg_damage_taken ?? 0));
+  const mitigation = Number(run.avg_mitigation_pct ?? 0);
+  const apex = Number(run.avg_apex_mitigation_pct ?? 0);
+  const critTaken = Number(run.avg_crit_rate_taken ?? 0);
+  const score = Number(run.avg_encounter_score ?? 0);
+  const failurePenalty = pvpHasFailure(run) ? 20_000 : 0;
+  const sampleBonus = Math.min(120, Math.log10(Math.max(1, run.battles)) * 60);
+  const tradeBonus = Number.isFinite(trade) ? Math.min(600, Math.log10(Math.max(1, trade)) * 180) : 0;
+  const hullPenalty = Number.isFinite(netHull) ? Math.log10(netHull + 1) * 80 : 0;
+  return (win * 1200)
+    + (survival * 900)
+    + tradeBonus
+    + (mitigation * 180)
+    + (apex * 120)
+    - (critTaken * 220)
+    + sampleBonus
+    + Math.min(100, Math.max(-100, score / 5000))
+    - hullPenalty
+    - failurePenalty;
+}
+
+function pvpComparisonScore(run: BattleRun) {
+  if (!run.previous_run) return pvpTradeScore(run);
+  const win = run.previous_run.win_rate_delta_pct ?? 0;
+  const survival = run.previous_run.survival_rate_delta_pct ?? 0;
+  const trade = run.previous_run.avg_damage_exchange_delta_pct ?? 0;
+  const hull = run.previous_run.avg_net_hull_damage_delta_pct ?? 0;
+  const critTaken = run.previous_run.avg_crit_rate_taken_delta_pct ?? 0;
+  const apex = run.previous_run.avg_apex_mitigation_delta_pct ?? 0;
+  const failurePenalty = pvpHasFailure(run) ? 20_000 : 0;
+  return (win * 18) + (survival * 16) + (trade * 4) + (-hull * 5) + (-critTaken * 2) + (apex * 2) - failurePenalty;
+}
+
+function betterForPvp(run: BattleRun) {
+  if (!run.previous_run) return null;
+  if (pvpHasFailure(run)) return "worse";
+  const previousHadFailure = run.previous_run.loss_count > 0 || run.previous_run.death_count > 0;
+  const win = run.previous_run.win_rate_delta_pct;
+  const survival = run.previous_run.survival_rate_delta_pct;
+  const trade = run.previous_run.avg_damage_exchange_delta_pct;
+  const hull = run.previous_run.avg_net_hull_damage_delta_pct;
+  const critTaken = run.previous_run.avg_crit_rate_taken_delta_pct;
+  const materiallyBetterTrade = trade !== null && trade > 10;
+  const materiallyWorseTrade = trade !== null && trade < -10;
+  const hullBetter = hull !== null && hull < -10;
+  const hullWorse = hull !== null && hull > 10;
+  const critTakenBetter = critTaken !== null && critTaken < -10;
+  const critTakenWorse = critTaken !== null && critTaken > 10;
+  const outcomeBetter = previousHadFailure || (win !== null && win > 1) || (survival !== null && survival > 1);
+  const outcomeWorse = (win !== null && win < -1) || (survival !== null && survival < -1);
+
+  if (outcomeWorse) return "worse";
+  if (outcomeBetter && !hullWorse) return "better";
+  if (materiallyBetterTrade && (hullBetter || critTakenBetter || !hullWorse)) return "better";
+  if (hullWorse && !materiallyBetterTrade) return "worse";
+  if (materiallyWorseTrade || critTakenWorse) return "worse";
+  return "close";
+}
+
+function pvpReason(run: BattleRun) {
+  if (!run.previous_run) {
+    if (pvpHasFailure(run)) return `Unsafe PvP baseline: ${failureText(run)}. Do not recommend this setup yet.`;
+    return `PvP baseline from ${run.battles} battles. Use it as a control against the same opponent ship and PvP role.`;
+  }
+  if (pvpHasFailure(run)) return `Not recommended for PvP: ${failureText(run)} in this run. Outcome and survival beat damage and rounds.`;
+  const verdict = betterForPvp(run);
+  const trade = signedPct(run.previous_run.avg_damage_exchange_delta_pct);
+  const hull = signedPct(run.previous_run.avg_net_hull_damage_delta_pct);
+  const critTaken = signedPct(run.previous_run.avg_crit_rate_taken_delta_pct);
+  const survival = signedPct(run.previous_run.survival_rate_delta_pct);
+  if (verdict === "better") return `Better PvP signal: trade ${trade}, hull cost ${hull}, crit taken ${critTaken}, survival ${survival}.`;
+  if (verdict === "worse") return `Worse PvP signal: trade ${trade}, hull cost ${hull}, crit taken ${critTaken}, survival ${survival}.`;
+  return `Close PvP result: trade ${trade}, hull cost ${hull}, crit taken ${critTaken}, survival ${survival}. Repeat under the same opponent and buff state.`;
+}
+
 function grindingScore(run: BattleRun) {
+  if (isPvpRun(run)) return pvpTradeScore(run);
   const combatScore = Number(run.avg_encounter_score ?? 0);
   const rounds = Number(run.avg_rounds ?? 99);
   const netHull = Math.max(0, Number(run.avg_net_hull_damage_after_repairs ?? run.avg_damage_taken ?? 0));
@@ -194,6 +351,7 @@ function grindingScore(run: BattleRun) {
 }
 
 function grindComparisonScore(run: BattleRun) {
+  if (isPvpRun(run)) return pvpComparisonScore(run);
   if (!run.previous_run) return grindingScore(run);
   const hull = run.previous_run.avg_net_hull_damage_delta_pct ?? 0;
   const rounds = run.previous_run.avg_rounds_delta_pct ?? 0;
@@ -207,6 +365,7 @@ function grindComparisonScore(run: BattleRun) {
 }
 
 function runHasFailure(run: BattleRun) {
+  if (isPvpRun(run)) return pvpHasFailure(run);
   return run.loss_count > 0 || run.death_count > 0 || (run.win_rate !== null && run.win_rate < 0.999);
 }
 
@@ -219,6 +378,7 @@ function failureText(run: BattleRun) {
 }
 
 function betterForGrinding(run: BattleRun) {
+  if (isPvpRun(run)) return betterForPvp(run);
   if (!run.previous_run) return null;
   if (runHasFailure(run)) return "worse";
   const hull = run.previous_run.avg_net_hull_damage_delta_pct;
@@ -242,7 +402,23 @@ function betterForGrinding(run: BattleRun) {
   return "close";
 }
 
+function verdictChipLabel(run: BattleRun, verdict: string) {
+  if (isPvpRun(run)) {
+    if (verdict === "better") return "Better PvP trade";
+    if (verdict === "worse") return "Worse PvP trade";
+    return "Close PvP trade";
+  }
+  if (verdict === "better") return "Better grind";
+  if (verdict === "worse") return "Worse grind";
+  return "Close grind";
+}
+
+function primaryUseLabel(run: BattleRun) {
+  return isPvpRun(run) ? "PvP trade value" : "Grind value";
+}
+
 function grindingReason(run: BattleRun) {
+  if (isPvpRun(run)) return pvpReason(run);
   if (!run.previous_run) {
     if (runHasFailure(run)) return `Unsafe baseline: ${failureText(run)}. Do not use this as a farming recommendation.`;
     return `Baseline from ${run.battles} battles. Use it as a control before calling it best.`;
@@ -267,7 +443,9 @@ function compactRunForAi(run: BattleRun) {
     takeaway: takeawayText(run),
     changed: changedText(run),
     current_crew: crewDetails(run.crew_label),
+    current_setup: setupDetails(run),
     previous_crew: run.previous_run ? crewDetails(run.previous_run.crew_label) : null,
+    previous_setup: run.previous_run ? setupDetails(run.previous_run) : null,
     sample: {
       current_battles: run.battles,
       previous_battles: run.previous_run?.battles ?? null,
@@ -285,15 +463,25 @@ function compactRunForAi(run: BattleRun) {
       avg_damage_taken: run.avg_damage_taken,
       avg_damage_exchange_ratio: run.avg_damage_exchange_ratio,
       avg_mitigation_pct: run.avg_mitigation_pct,
+      avg_iso_mitigation_pct: run.avg_iso_mitigation_pct,
+      avg_apex_mitigation_pct: run.avg_apex_mitigation_pct,
       avg_crit_rate: run.avg_crit_rate,
+      avg_crit_rate_taken: run.avg_crit_rate_taken,
+      avg_attacks_taken: run.avg_attacks_taken,
       avg_hull_repair_per_round: run.avg_hull_repair_per_round,
       combat_efficiency_score: run.avg_encounter_score,
+      forbidden_tech_rating: run.avg_forbidden_tech_rating,
     },
     deltas_pct: run.previous_run
       ? {
           rounds: run.previous_run.avg_rounds_delta_pct,
           net_hull_damage_after_repairs: run.previous_run.avg_net_hull_damage_delta_pct,
           combat_efficiency_score: run.previous_run.avg_score_delta_pct,
+          damage_exchange_ratio: run.previous_run.avg_damage_exchange_delta_pct,
+          crit_rate_taken: run.previous_run.avg_crit_rate_taken_delta_pct,
+          apex_mitigation: run.previous_run.avg_apex_mitigation_delta_pct,
+          win_rate: run.previous_run.win_rate_delta_pct,
+          survival_rate: run.previous_run.survival_rate_delta_pct,
         }
       : null,
     warnings: run.quality_warnings,
@@ -327,7 +515,7 @@ function buildRunInsightsAiContext(runs: BattleRun[], filters: RunInsightFilters
     unsafe_findings: unsafe.map(({ run }) => compactRunForAi(run)),
     baseline_runs: baselines.map(compactRunForAi),
     instruction:
-      "Use only this compact observed run evidence. For grinding, prioritize successful kill and survival first, then net hull consumed per successful kill, then sample size and consistency. Treat rounds and combat-efficiency score as secondary tie-breakers only. Never recommend unsafe_findings for grinding. Explain the strongest supported finding, survival tradeoffs, confidence, and the next controlled test.",
+      "Use only this compact observed run evidence. For hostiles/grinding, prioritize successful kill and survival first, then net hull consumed per successful kill, then sample size and consistency. For PvP, prioritize outcome, positive damage trade, survival, hull cost, crit pressure taken, mitigation/APEX, and repeatability; rounds are only a minor tie-breaker. Never recommend unsafe_findings for grinding or PvP. Explain the strongest supported finding, tradeoffs, confidence, and the next controlled test.",
   };
 }
 
@@ -359,20 +547,53 @@ function crewDetails(label: string) {
   };
 }
 
+type SetupSummary = Pick<
+  BattleRun,
+  "forbidden_tech_label"
+  | "chaos_tech_label"
+  | "projectile_label"
+  | "active_boosts_label"
+  | "setup_tech_label"
+  | "avg_forbidden_tech_rating"
+>;
+
+function setupDetails(run: SetupSummary) {
+  return {
+    forbiddenTech: run.forbidden_tech_label || (run.avg_forbidden_tech_rating ? `FT rating ${compactNumber(run.avg_forbidden_tech_rating)}` : "not captured"),
+    chaosTech: run.chaos_tech_label || "not captured",
+    projectile: run.projectile_label || "not captured",
+    activeBoosts: run.active_boosts_label || "not captured",
+    label: run.setup_tech_label || "FT/CT/exos not captured",
+  };
+}
+
+function SetupTechDetails({ run }: { run: SetupSummary }) {
+  const setup = setupDetails(run);
+  return (
+    <Stack spacing={0.25} sx={{ mt: 0.75 }}>
+      <Typography variant="body2">Forbidden tech: {setup.forbiddenTech}</Typography>
+      <Typography variant="body2">Chaos tech: {setup.chaosTech}</Typography>
+      <Typography variant="body2">Projectile / FT item: {setup.projectile}</Typography>
+      <Typography variant="body2">Active exo / timed boost: {setup.activeBoosts}</Typography>
+    </Stack>
+  );
+}
+
 function comparisonType(run: BattleRun) {
   if (!run.previous_run) return "New baseline";
-  const changeCount = run.what_changed.filter((item) => !/same crew/i.test(item)).length;
+  const changeCount = run.what_changed.filter((item) => !/same (crew|full setup)/i.test(item)).length;
   if (run.battles <= 1 || run.previous_run.battles <= 1) return "Preliminary comparison";
+  if (changeCount === 1 && run.what_changed.some((item) => /forbidden tech|chaos tech|projectile|boost|exo/i.test(item))) return "Matched tech/boost test";
   if (changeCount === 1) return "Matched crew-slot test";
   if (changeCount > 1 && run.what_changed.some((item) => /bridge/i.test(item))) return "Matched bridge-crew comparison";
-  if (changeCount > 1) return "Full crew comparison";
+  if (changeCount > 1) return "Full setup comparison";
   return "Comparable historical run";
 }
 
 function changedText(run: BattleRun) {
-  const changes = run.what_changed.filter((item) => !/same crew/i.test(item));
+  const changes = run.what_changed.filter((item) => !/same (crew|full setup)/i.test(item));
   if (!run.previous_run) return "No prior matched run is available.";
-  if (!changes.length) return "Same crew fingerprint; this run was separated by time, target context, or ingest grouping.";
+  if (!changes.length) return "Same full setup fingerprint; this run was separated by time, target context, or ingest grouping.";
   return changes.join("; ");
 }
 
@@ -381,6 +602,12 @@ function resultHeadline(run: BattleRun) {
   if (runHasFailure(run)) return `${current} failed the survival check`;
   if (!run.previous_run) return `${current} established a new baseline`;
   const previous = crewDisplayName(run.previous_run.crew_label);
+  if (isPvpRun(run)) {
+    const verdict = betterForPvp(run);
+    if (verdict === "better") return `${current} produced a better PvP trade than ${previous}`;
+    if (verdict === "worse") return `${current} produced a worse PvP trade than ${previous}`;
+    return `${current} was close to ${previous} in PvP trade quality`;
+  }
   const hull = run.previous_run.avg_net_hull_damage_delta_pct;
   const rounds = run.previous_run.avg_rounds_delta_pct;
   const score = run.previous_run.avg_score_delta_pct;
@@ -403,6 +630,16 @@ function resultHeadline(run: BattleRun) {
 }
 
 function takeawayText(run: BattleRun) {
+  if (isPvpRun(run)) {
+    if (runHasFailure(run)) return `Do not treat this as better for PvP. ${failureText(run)} means the setup failed the outcome or survival check.`;
+    if (!run.previous_run) return "Use this as the PvP control run before changing one crew slot against the same opponent ship.";
+    const confidence = comparisonConfidence(run);
+    if (confidence.level === "very low") return "Too little PvP evidence to recommend either setup yet.";
+    const verdict = betterForPvp(run);
+    if (verdict === "better") return "Better PvP signal: outcome/trade/survival improved enough to keep testing this setup.";
+    if (verdict === "worse") return "Worse PvP signal: damage trade, survival, or hull cost moved the wrong way.";
+    return "Close PvP result: repeat with the same opponent ship, PvP role, and buff state.";
+  }
   if (runHasFailure(run)) return `Do not treat this as better for grinding. ${failureText(run)} means this setup is unsafe for this target until more successful same-target battles prove otherwise.`;
   if (!run.previous_run) return "Use this as the control run for the next crew change against the same ship and target.";
   const confidence = comparisonConfidence(run);
@@ -432,12 +669,15 @@ export function RunInsights() {
   const [search, setSearch] = React.useState("");
   const [target, setTarget] = React.useState("");
   const [ship, setShip] = React.useState("");
-  const [days, setDays] = React.useState("14");
+  const [days, setDays] = React.useState("0");
   const [appliedFilters, setAppliedFilters] = React.useState<RunInsightFilters | null>(null);
   const [aiQuestion, setAiQuestion] = React.useState("What is the best supported crew finding here, and what should I test next?");
   const [aiAnswer, setAiAnswer] = React.useState<string | null>(null);
   const [aiError, setAiError] = React.useState<string | null>(null);
   const [aiLoading, setAiLoading] = React.useState(false);
+  const [playerOptions, setPlayerOptions] = React.useState<string[]>([]);
+  const [selectedPlayer, setSelectedPlayer] = React.useState<string | null>(null);
+  const [playerSearch, setPlayerSearch] = React.useState("");
   const trimmedAccessToken = accessToken.trim();
   const gameData = useQuery({
     queryKey: ["game-data"],
@@ -458,9 +698,10 @@ export function RunInsights() {
   const runs = useQuery({
     queryKey: ["battle-runs", trimmedAccessToken, appliedFilters],
     queryFn: async () => {
-      const filters = appliedFilters ?? { search: "", target: "", ship: "", days: "14" };
-      const params = new URLSearchParams({ limit: "20" });
-      params.set("days", filters.days || "14");
+      const filters = appliedFilters ?? { search: "", target: "", ship: "", days: "0" };
+      const params = new URLSearchParams({ limit: "300" });
+      params.set("personal", "false");
+      params.set( "days", filters.days || "0");
       if (filters.search) params.set("search", filters.search);
       if (filters.target) params.set("target", filters.target);
       if (filters.ship) params.set("ship", filters.ship);
@@ -472,19 +713,20 @@ export function RunInsights() {
           ? "Enter a valid access token to load run insights"
           : `Could not load run insights: ${response.status}`);
       }
-      return response.json() as Promise<{ count: number; scanned_battles: number; runs: BattleRun[] }>;
+      return response.json() as Promise<{ count: number; scanned_battles: number; runs: BattleRun[]; analysis_status?: string; pending_events?: number; total_events?: number }>;
     },
     enabled: !!trimmedAccessToken && !!appliedFilters,
+    refetchInterval: (query) => query.state.data?.analysis_status === "updating" ? 3000 : false,
   });
 
   const applyFilters = React.useCallback(() => {
-    setAppliedFilters({
-      search: search.trim(),
-      target: target.trim(),
-      ship: ship.trim(),
-      days,
-    });
-  }, [days, search, ship, target]);
+  setAppliedFilters({
+    search: selectedPlayer?.trim() || playerSearch.trim(),
+    target: target.trim(),
+    ship: ship.trim(),
+    days,
+  });
+}, [days, selectedPlayer, playerSearch, ship, target]);
 
   const askStfcAiAssist = React.useCallback(async () => {
     if (!runs.data?.runs?.length) return;
@@ -492,7 +734,7 @@ export function RunInsights() {
     setAiError(null);
     setAiAnswer(null);
     try {
-      const response = await fetch(`${LOCAL_SYNC_BASE_URL}/ai/stfc-ai-assist`, {
+      const response = await fetchWithTransientRetry(`${LOCAL_SYNC_BASE_URL}/ai/stfc-ai-assist`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -503,13 +745,18 @@ export function RunInsights() {
           question: aiQuestion,
           context: buildRunInsightsAiContext(runs.data.runs, appliedFilters),
         }),
-      });
+      }, 2);
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result?.error ?? `STFC AI Assist request failed: ${response.status}`);
       const answer = String(result?.answer ?? result?.message ?? result?.content ?? JSON.stringify(result, null, 2));
       setAiAnswer(result?.source ? `Source: ${result.source}\n\n${answer}` : answer);
     } catch (error) {
-      setAiError(error instanceof Error ? error.message : "Could not ask STFC AI Assist");
+      const baseMessage = error instanceof Error ? error.message : "Could not ask STFC AI Assist";
+      setAiError(
+        baseMessage === "Failed to fetch"
+          ? `Failed to reach STFC AI Assist at ${LOCAL_SYNC_BASE_URL}. Make sure the local sync API is running and refresh the page.`
+          : baseMessage,
+      );
     } finally {
       setAiLoading(false);
     }
@@ -536,9 +783,33 @@ export function RunInsights() {
             size="small"
             sx={{ minWidth: 280 }}
           />
-          <TextField label="Player or crew" value={search} onChange={(event) => setSearch(event.target.value)} size="small" />
+          <Autocomplete
+  freeSolo
+  options={playerOptions}
+  value={selectedPlayer}
+  inputValue={playerSearch}
+  onChange={(_, value) => {
+    setSelectedPlayer(value);
+    if (typeof value === "string") {
+      setPlayerSearch(value);
+    }
+  }}
+  onInputChange={(_, value) => {
+    setPlayerSearch(value);
+  }}
+  renderInput={(params) => (
+    <TextField
+      {...params}
+      label="Player"
+      size="small"
+      placeholder="Type player name"
+    />
+  )}
+  sx={{ minWidth: 240 }}
+/>
           <TextField label="Ship" value={ship} onChange={(event) => setShip(event.target.value)} size="small" />
           <TextField label="Target" value={target} onChange={(event) => setTarget(event.target.value)} size="small" />
+          
           <TextField
             label="Window"
             size="small"
@@ -571,12 +842,10 @@ export function RunInsights() {
         </Stack>
 
         {!trimmedAccessToken ? <Alert severity="info">Enter your alliance token to load run insights.</Alert> : null}
-        {trimmedAccessToken && !appliedFilters ? (
-          <Alert severity="info">
-            Run Insights is heavier than a normal battle lookup. It loads a recent window by default; use 30/90 days only for deeper audits.
-          </Alert>
-        ) : null}
-        {runs.isFetching ? <LinearProgress /> : null}
+        {runs.isFetching || runs.data?.analysis_status === "updating" ? <LinearProgress /> : null}
+        {runs.data?.analysis_status === "updating" && <Alert severity="info">
+          History updating: {runs.data.pending_events} of {runs.data.total_events} battles awaiting scores.
+        </Alert>}
         {runs.isError ? <Alert severity="error">{runs.error instanceof Error ? runs.error.message : "Could not load run insights"}</Alert> : null}
 
         {runs.data ? (
@@ -627,7 +896,7 @@ export function RunInsights() {
           ))}
         </Stack>
 
-        {trimmedAccessToken && appliedFilters && !runs.isLoading && !runs.data?.runs?.length ? (
+        {trimmedAccessToken && appliedFilters && !runs.isLoading && runs.data?.analysis_status !== "updating" && !runs.data?.runs?.length ? (
           <Alert severity="info">No grouped runs matched the current filters.</Alert>
         ) : null}
       </Stack>
@@ -657,7 +926,7 @@ function BestCrewPanel({ runs, data }: { runs: BattleRun[]; data?: GameData }) {
         <Box>
           <Typography variant="h6">Best To Use From Loaded Runs</Typography>
           <Typography variant="body2" color="text.secondary">
-            Grinding favors successful kills, lower net hull loss per kill, reliable survival, enough samples, and only then speed or combat score.
+            Hostile farming favors safe kills and low hull cost. PvP favors outcome, positive trade, survival, mitigation, crit pressure, and repeatability.
           </Typography>
         </Box>
 
@@ -673,8 +942,9 @@ function BestCrewPanel({ runs, data }: { runs: BattleRun[]; data?: GameData }) {
             </Box>
             <CrewComparisonDetails run={best.run} data={data} />
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              <Chip color="success" label={`Grind value ${grindingScore(best.run).toFixed(1)}`} />
+              <Chip color="success" label={`${primaryUseLabel(best.run)} ${grindingScore(best.run).toFixed(1)}`} />
               <Chip label={`Net hull ${compactNumber(best.run.avg_net_hull_damage_after_repairs)}`} />
+              {isPvpRun(best.run) ? <Chip label={`Trade ${compactNumber(best.run.avg_damage_exchange_ratio)}`} /> : null}
               <Chip label={`${best.run.battles} battles`} />
               <Chip color="success" label={`Win ${pct(best.run.win_rate)}`} />
               <Chip color={evidenceColor(best.confidence.level) as any} label={`${best.confidence.level} confidence`} />
@@ -691,7 +961,7 @@ function BestCrewPanel({ runs, data }: { runs: BattleRun[]; data?: GameData }) {
         )}
 
         <Typography variant="caption" color="text.secondary">
-          Best grinding is not just highest damage. A good farming crew kills reliably while spending less hull per kill.
+          Best is not just highest damage or fewest rounds. The page uses the fight type first, then confidence and repeatability.
         </Typography>
       </Stack>
     </Paper>
@@ -740,12 +1010,12 @@ function FindingsPanel({ runs, data }: { runs: BattleRun[]; data?: GameData }) {
                         {targetLabel(run)}
                       </Typography>
                     </Box>
-                    {grindVerdict ? <Chip size="small" color={grindVerdict === "better" ? "success" : grindVerdict === "worse" ? "error" : "default"} label={grindVerdict === "better" ? "Better grind" : grindVerdict === "worse" ? "Worse grind" : "Close grind"} /> : null}
+                    {grindVerdict ? <Chip size="small" color={grindVerdict === "better" ? "success" : grindVerdict === "worse" ? "error" : "default"} label={verdictChipLabel(run, grindVerdict)} /> : null}
                     <Chip size="small" label={comparisonType(run)} />
                     <Chip size="small" color={evidenceColor(confidence.level) as any} label={`${confidence.level} confidence`} />
                   </Stack>
                   <Typography variant="body2" color="text.secondary">
-                    {run.battles} vs {run.previous_run?.battles ?? 0} battles. Net hull per kill {hull.label}, rounds {rounds.label}, combat score {score.label}.
+                    {run.battles} vs {run.previous_run?.battles ?? 0} battles. {isPvpRun(run) ? `Trade ${signedPct(run.previous_run?.avg_damage_exchange_delta_pct ?? null)}, net hull ${hull.label}, crit taken ${signedPct(run.previous_run?.avg_crit_rate_taken_delta_pct ?? null)}.` : `Net hull per kill ${hull.label}, rounds ${rounds.label}, combat score ${score.label}.`}
                   </Typography>
                   <Typography variant="body2">
                     Takeaway: {takeawayText(run)}
@@ -798,9 +1068,11 @@ function MatchedComparisons({ runs, data }: { runs: BattleRun[]; data?: GameData
         <Stack spacing={1}>
           {comparisons.map((run) => {
             const confidence = comparisonConfidence(run);
-              const hull = signedDelta(run.previous_run?.avg_net_hull_damage_delta_pct ?? null, "lower");
+            const hull = signedDelta(run.previous_run?.avg_net_hull_damage_delta_pct ?? null, "lower");
             const rounds = signedDelta(run.previous_run?.avg_rounds_delta_pct ?? null, "lower");
             const score = signedDelta(run.previous_run?.avg_score_delta_pct ?? null, "higher");
+            const trade = signedDelta(run.previous_run?.avg_damage_exchange_delta_pct ?? null, "higher");
+            const critTaken = signedDelta(run.previous_run?.avg_crit_rate_taken_delta_pct ?? null, "lower");
             const grindVerdict = betterForGrinding(run);
             return (
               <Box
@@ -831,11 +1103,11 @@ function MatchedComparisons({ runs, data }: { runs: BattleRun[]; data?: GameData
                 <Typography variant="body2">
                   {targetLabel(run)}
                 </Typography>
-                <DeltaChip label={`Hull ${hull.label}`} good={!runHasFailure(run) && hull.good} />
-                <DeltaChip label={`Rounds ${rounds.label}`} good={rounds.good} />
-                <DeltaChip label={`Combat ${score.label}`} good={!runHasFailure(run) && score.good} />
+                <DeltaChip label={`${isPvpRun(run) ? "Trade" : "Hull"} ${isPvpRun(run) ? trade.label : hull.label}`} good={!runHasFailure(run) && (isPvpRun(run) ? trade.good : hull.good)} />
+                <DeltaChip label={`${isPvpRun(run) ? "Hull" : "Rounds"} ${isPvpRun(run) ? hull.label : rounds.label}`} good={!runHasFailure(run) && (isPvpRun(run) ? hull.good : rounds.good)} />
+                <DeltaChip label={`${isPvpRun(run) ? "Crit taken" : "Combat"} ${isPvpRun(run) ? critTaken.label : score.label}`} good={!runHasFailure(run) && (isPvpRun(run) ? critTaken.good : score.good)} />
                 <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
-                  {grindVerdict ? <Chip size="small" color={grindVerdict === "better" ? "success" : grindVerdict === "worse" ? "error" : "default"} label={grindVerdict === "better" ? "Better grind" : grindVerdict === "worse" ? "Worse grind" : "Close grind"} /> : null}
+                  {grindVerdict ? <Chip size="small" color={grindVerdict === "better" ? "success" : grindVerdict === "worse" ? "error" : "default"} label={verdictChipLabel(run, grindVerdict)} /> : null}
                   <Chip size="small" label={comparisonType(run)} />
                   <Chip size="small" color={evidenceColor(confidence.level) as any} label={confidence.level} />
                 </Stack>
@@ -896,6 +1168,7 @@ function CrewComparisonDetails({ run, data }: { run: BattleRun; data?: GameData 
           <CrewVisualLine ship={current.ship || run.ship_name} captain={current.captain} bridge={current.bridge || run.bridge_officers} data={data} />
           <Typography variant="body2">Bridge: {current.bridge || run.bridge_officers || "Unknown"}</Typography>
           <Typography variant="body2">Below deck: {current.belowDeck || run.below_deck_officers || "Unknown"}</Typography>
+          <SetupTechDetails run={run} />
         </Grid>
         {previous ? (
           <Grid size={{ xs: 12, md: 6 }}>
@@ -904,6 +1177,7 @@ function CrewComparisonDetails({ run, data }: { run: BattleRun; data?: GameData 
             <CrewVisualLine ship={previous.ship || run.ship_name} captain={previous.captain} bridge={previous.bridge} data={data} />
             <Typography variant="body2">Bridge: {previous.bridge || "Unknown"}</Typography>
             <Typography variant="body2">Below deck: {previous.belowDeck || "Unknown"}</Typography>
+            {run.previous_run ? <SetupTechDetails run={run.previous_run} /> : null}
           </Grid>
         ) : null}
       </Grid>
@@ -952,6 +1226,7 @@ function RunCard({ run, data }: { run: BattleRun; data?: GameData }) {
           <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
             <Chip size="small" color={evidenceColor(reliability.level) as any} label={`Run reliability: ${reliability.level}`} />
             <Chip size="small" color={evidenceColor(comparison.level) as any} label={`Comparison: ${comparison.level}`} />
+            <Chip size="small" label={run.setup_tech_label || "FT/CT/exos not captured"} />
             <Chip
               size="small"
               color={runHasFailure(run) ? "error" : "success"}
@@ -984,6 +1259,19 @@ function RunCard({ run, data }: { run: BattleRun; data?: GameData }) {
             <Grid size={{ xs: 6, md: 3 }}>
               <Metric label="Crit rate" value={pct(run.avg_crit_rate)} />
             </Grid>
+            {isPvpRun(run) ? (
+              <>
+                <Grid size={{ xs: 6, md: 3 }}>
+                  <Metric label="Crit taken" value={pct(run.avg_crit_rate_taken)} />
+                </Grid>
+                <Grid size={{ xs: 6, md: 3 }}>
+                  <Metric label="Apex mit" value={pct(run.avg_apex_mitigation_pct)} />
+                </Grid>
+                <Grid size={{ xs: 6, md: 3 }}>
+                  <Metric label="ISO mit" value={pct(run.avg_iso_mitigation_pct)} />
+                </Grid>
+              </>
+            ) : null}
             <Grid size={{ xs: 6, md: 3 }}>
               <Metric label="Repair / round" value={compactNumber(run.avg_hull_repair_per_round)} />
             </Grid>
@@ -994,30 +1282,42 @@ function RunCard({ run, data }: { run: BattleRun; data?: GameData }) {
               <Metric label="Combat score" value={run.avg_encounter_score?.toFixed(1) ?? "n/a"} />
             </Grid>
             <Grid size={{ xs: 6, md: 3 }}>
+              <Metric label="FT rating" value={compactNumber(run.avg_forbidden_tech_rating)} />
+            </Grid>
+            <Grid size={{ xs: 6, md: 3 }}>
               <Metric label="Final hull" value={compactNumber(run.avg_player_final_hhp)} />
             </Grid>
           </Grid>
 
           {runHasFailure(run) ? (
             <Alert severity="error">
-              This run is not safe for farming: {failureText(run)}. A lower hull-loss delta can be misleading when the current setup died or failed the kill.
+              {isPvpRun(run) ? "This run failed the PvP outcome/survival check" : "This run is not safe for farming"}: {failureText(run)}. A better-looking score can be misleading when the setup died, lost, or failed the target.
             </Alert>
           ) : null}
 
           {run.previous_run ? (
             <Alert icon={<CompareArrowsIcon />} severity={comparison.level === "very low" ? "warning" : "info"}>
-              {comparison.level === "very low" ? "Preliminary comparison" : "Matched comparison"}: {run.previous_run.crew_label}. Net hull per kill {signedPct(run.previous_run.avg_net_hull_damage_delta_pct)}, rounds {signedPct(run.previous_run.avg_rounds_delta_pct)}, combat score {signedPct(run.previous_run.avg_score_delta_pct)}.
+              {comparison.level === "very low" ? "Preliminary comparison" : "Matched comparison"}: {run.previous_run.crew_label}. {isPvpRun(run)
+                ? `Trade ${signedPct(run.previous_run.avg_damage_exchange_delta_pct)}, hull cost ${signedPct(run.previous_run.avg_net_hull_damage_delta_pct)}, crit taken ${signedPct(run.previous_run.avg_crit_rate_taken_delta_pct)}.`
+                : `Net hull per kill ${signedPct(run.previous_run.avg_net_hull_damage_delta_pct)}, rounds ${signedPct(run.previous_run.avg_rounds_delta_pct)}, combat score ${signedPct(run.previous_run.avg_score_delta_pct)}.`}
               {" "}Takeaway: {takeawayText(run)}
             </Alert>
           ) : (
             <Alert severity="info">
-              Baseline established. No previous matched run is available yet; use this as the control for the next crew change.
+              Baseline established. No previous matched run is available yet; use this as the control for the next {isPvpRun(run) ? "PvP" : "crew"} change.
             </Alert>
           )}
 
-          {run.estimated_kills_remaining ? (
-            <Alert severity="success">
-              Simple hull-ratio estimate: {killEstimateLabel(run.estimated_kills_remaining.expected)} kills, {killEstimateLabel(run.estimated_kills_remaining.conservative)} conservative. Not validated across a full continuous run unless the sample covers enough starting-hull states.
+          {run.estimated_kills_remaining && !isPvpRun(run) ? (
+            <Alert severity={projectionSeverity(run.estimated_kills_remaining)}>
+              <Stack spacing={0.5}>
+                <Typography variant="body2">
+                  Farming projection: {projectionSummary(run)}
+                </Typography>
+                <Typography variant="caption">
+                  Reliability: {run.estimated_kills_remaining.reliability ?? "low"}. {run.estimated_kills_remaining.basis}
+                </Typography>
+              </Stack>
             </Alert>
           ) : null}
 

@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<TargetFramework>net9.0</TargetFramework>
+		<ImplicitUsings>enable</ImplicitUsings>
+		<Nullable>enable</Nullable>
+		<StartupObject>SWATBot.Program</StartupObject>
+		<AutoGenerateBindingRedirects>True</AutoGenerateBindingRedirects>
+	</PropertyGroup>
+
+	<ItemGroup>
+	  <Compile Remove="Data\**" />
+	  <Content Remove="Data\**" />
+	  <EmbeddedResource Remove="Data\**" />
+	  <None Remove="Data\**" />
+	</ItemGroup>
+
+	<!-- Configuration and Data Persistence -->
+	<ItemGroup>
+		<Content Include=".env" Condition="Exists('.env')">
+			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+		</Content>
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- Discord & Communication -->
+		<PackageReference Include="Discord.Net" Version="3.20.1" />
+		<PackageReference Include="DotNetEnv" Version="3.2.0" />
+
+		<!-- Data & Storage -->
+		<PackageReference Include="Dapper" Version="2.1.79" />
+		<PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.10" />
+
+		<!-- Infrastructure & Hosting -->
+		<PackageReference Include="Microsoft.Extensions.Http" Version="10.0.10" />
+		<PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.10" />
+		<PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.10" />
+
+		<!-- Local AI Engine (Replacement for OpenVINO) -->
+		<!-- Microsoft.ML.OnnxRuntime provides the high-performance inference engine -->
+		<PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.28.0" />
+		<!-- DirectML allows for hardware acceleration on Windows GPUs without OpenVINO/CUDA -->
+		<PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" />
+		<PackageReference Include="ModelContextProtocol" Version="2.1.0" />
+		
+	</ItemGroup>
+
+	<ItemGroup>
+		<Folder Include="AI\Models\" />
+		<Folder Include="AI\Training\" />
+	</ItemGroup>
+
+</Project>

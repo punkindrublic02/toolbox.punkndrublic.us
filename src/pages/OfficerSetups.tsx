@@ -3,9 +3,11 @@ import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Chip,
+  CircularProgress,
   Divider,
   FormControl,
   InputLabel,
@@ -23,7 +25,8 @@ import FilterAltIcon from "@mui/icons-material/FilterAlt";
 
 import { Frame } from "../components/Frame";
 import { GameAssetAvatar } from "../components/GameAssetAvatar";
-import type { GameData } from "../combatlog/util/gameData";
+import { LOCAL_SYNC_BASE_URL } from "../combatlog/components/CombatLog";
+import { GameData, lookupTranslation } from "../combatlog/util/gameData";
 import { resolveOfficerAsset, resolveShipAsset } from "../util/gameAssets";
 
 type CrewSetup = {
@@ -48,12 +51,60 @@ type CrewSetup = {
 };
 
 const setupGroups = [
+  "Build Finder",
   "Outposts",
   "VGER Challenge",
   "Borg Solomadas",
   "Conqueror Borg",
   "Training Drones",
 ];
+
+type EncounterMode = "hostile" | "solo-armada" | "armada" | "outpost";
+
+type HostileOption = {
+  id: number;
+  label: string;
+  name: string;
+  level: number;
+  strength: number;
+  shipType: number;
+  searchText: string;
+};
+
+type ObservedCrewResult = {
+  encounter_type?: string | null;
+  encounter_family?: string | null;
+  target_family?: string | null;
+  solo_or_group?: string | null;
+  ship_name?: string | null;
+  ship_level?: number | null;
+  fleet_grade?: number | null;
+  opponent_name?: string | null;
+  opponent_ship_name?: string | null;
+  target_level?: number | null;
+  captain?: string | null;
+  bridge_officers?: string | null;
+  below_deck_officers?: string | null;
+  battles: number;
+  player_count?: number | null;
+  first_seen?: string | null;
+  last_seen?: string | null;
+  avg_rounds?: number | null;
+  avg_damage_dealt_per_round?: number | null;
+  avg_damage_taken_per_round?: number | null;
+  avg_damage_exchange_ratio?: number | null;
+  avg_overall_mitigation_pct?: number | null;
+  avg_crit_rate_dealt?: number | null;
+  avg_hull_repair_per_round?: number | null;
+  avg_net_hull_damage_after_repairs?: number | null;
+  avg_encounter_score?: number | null;
+  score_basis?: string | null;
+};
+
+type ObservedResponse = {
+  count: number;
+  results: ObservedCrewResult[];
+};
 
 const crewSetups: CrewSetup[] = [
   {
@@ -485,6 +536,223 @@ function shipContext(setup: CrewSetup, data?: GameData) {
   );
 }
 
+function formatNumber(value: unknown, digits = 1) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "n/a";
+  const absolute = Math.abs(number);
+  if (absolute >= 1_000_000_000_000) return `${(number / 1_000_000_000_000).toFixed(digits)}T`;
+  if (absolute >= 1_000_000_000) return `${(number / 1_000_000_000).toFixed(digits)}B`;
+  if (absolute >= 1_000_000) return `${(number / 1_000_000).toFixed(digits)}M`;
+  if (absolute >= 1_000) return `${(number / 1_000).toFixed(digits)}K`;
+  return number.toFixed(absolute < 10 ? digits : 0);
+}
+
+function formatPercent(value: unknown, digits = 1) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return "n/a";
+  const percent = Math.abs(number) <= 1 ? number * 100 : number;
+  return `${percent.toFixed(digits)}%`;
+}
+
+function evidenceSearchName(name: string | undefined) {
+  return String(name ?? "")
+    .replace(/[↿⇈⇊↑↓★☆]+/g, " ")
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[_-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function normalizeSearchText(value: unknown) {
+  return evidenceSearchName(String(value ?? ""))
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function splitNames(value: string | null | undefined) {
+  return String(value ?? "")
+    .split(/\s*[|,/]\s*/)
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+function bridgeForSeatDisplay(bridge: string | null | undefined, captain: string | null | undefined) {
+  const names = splitNames(bridge).slice(0, 3);
+  if (!names.length) return [];
+  const captainName = String(captain ?? "").trim();
+  if (!captainName || names.length !== 3) return names;
+  const captainIndex = names.findIndex((name) => name.toLowerCase() === captainName.toLowerCase());
+  if (captainIndex < 0 || captainIndex === 1) return names;
+  const officers = names.filter((_name, index) => index !== captainIndex);
+  return [officers[0], names[captainIndex], officers[1]].filter(Boolean);
+}
+
+function observedShipLabel(row: ObservedCrewResult) {
+  return `${row.ship_name ?? "Unknown ship"}${row.ship_level ? ` L${row.ship_level}` : ""}`;
+}
+
+function observedTargetLabel(row: ObservedCrewResult) {
+  const target = row.target_family || row.opponent_ship_name || row.opponent_name || "target";
+  return `${target}${row.target_level ? ` L${row.target_level}` : ""}`;
+}
+
+function observedGrindingScore(row: ObservedCrewResult) {
+  const battles = Number(row.battles ?? 0);
+  const trade = Number(row.avg_damage_exchange_ratio ?? 0);
+  const mitigation = Number(row.avg_overall_mitigation_pct ?? 0);
+  const netHull = Number(row.avg_net_hull_damage_after_repairs ?? 0);
+  const rounds = Number(row.avg_rounds ?? 0);
+  const combat = Number(row.avg_encounter_score ?? 0);
+
+  return (
+    Math.min(Math.max(battles, 0), 20) * 10 +
+    Math.min(Math.max(trade, 0), 1000) * 0.18 +
+    Math.min(Math.max(Math.abs(mitigation) <= 1 ? mitigation * 100 : mitigation, 0), 100) * 1.5 +
+    (Number.isFinite(combat) ? Math.log10(Math.max(1, Math.abs(combat))) * 8 : 0) -
+    (Number.isFinite(netHull) && netHull > 0 ? Math.log10(Math.max(1, netHull)) * 7 : 0) -
+    (Number.isFinite(rounds) ? Math.min(Math.max(rounds, 0), 50) * 2 : 0)
+  );
+}
+
+function buildHostileOptions(data: GameData): HostileOption[] {
+  const deduped = new Map<string, HostileOption>();
+
+  for (const hostile of Object.values(data.hostile)) {
+    const name =
+      lookupTranslation(data.translations.ships, hostile.loca_id, "ship_name") ||
+      lookupTranslation(data.translations.officer_names, hostile.loca_id, "officer_name") ||
+      `Hostile ${hostile.id}`;
+
+    const option = {
+      id: hostile.id,
+      name,
+      level: hostile.level,
+      strength: hostile.strength,
+      shipType: Number(hostile.ship_type),
+      label: `L${hostile.level} ${name} (${formatNumber(hostile.strength, 1)})`,
+      searchText: normalizeSearchText(`${name} ${hostile.level} L${hostile.level} ${hostile.id}`),
+    };
+
+    const key = `${normalizeSearchText(name)}|${hostile.level}|${Number(hostile.ship_type)}|${Math.round(Number(hostile.strength) || 0)}`;
+    const existing = deduped.get(key);
+    if (!existing || option.id < existing.id) deduped.set(key, option);
+  }
+
+  return [...deduped.values()]
+    .map((hostile) => {
+      return {
+        ...hostile,
+        label:
+          `${hostile.level ? `L${hostile.level} ` : ""}${hostile.name} ` +
+          `(${formatNumber(hostile.strength, 1)})`,
+      };
+    })
+    .sort((left, right) => left.name.localeCompare(right.name) || left.level - right.level);
+}
+
+function targetLooksLikeSoloArmada(option: HostileOption) {
+  const text = option.searchText;
+  return /\bsolo\b/.test(text) || /\bsolomada\b/.test(text) || /\bfcm solo armada\b/.test(text);
+}
+
+function targetLooksLikeOutpost(option: HostileOption) {
+  const text = option.searchText;
+  return /\boutpost\b|\bstation\b|\bstarbase\b|\bbase\b/.test(text);
+}
+
+function targetMatchesMode(option: HostileOption, mode: EncounterMode) {
+  const isArmadaTarget = option.shipType === 1;
+  const isSoloArmada = targetLooksLikeSoloArmada(option);
+  const isOutpost = targetLooksLikeOutpost(option);
+
+  if (mode === "solo-armada") return isArmadaTarget && isSoloArmada;
+  if (mode === "armada") return isArmadaTarget && !isSoloArmada;
+  if (mode === "outpost") return isOutpost;
+  return !isArmadaTarget && !isOutpost;
+}
+
+function filterHostileOptions(options: HostileOption[], inputValue: string) {
+  const terms = normalizeSearchText(inputValue).split(" ").filter(Boolean);
+  if (!terms.length) return options.slice(0, 150);
+
+  return options
+    .map((option) => {
+      const haystack = option.searchText;
+      const score = terms.reduce((sum, term) => {
+        if (haystack === term) return sum + 100;
+        if (haystack.startsWith(term)) return sum + 40;
+        if (haystack.includes(` ${term}`)) return sum + 25;
+        if (haystack.includes(term)) return sum + 10;
+        return sum - 1000;
+      }, 0);
+      return { option, score };
+    })
+    .filter((entry) => entry.score > -500)
+    .sort((left, right) => right.score - left.score || left.option.level - right.option.level)
+    .slice(0, 150)
+    .map((entry) => entry.option);
+}
+
+function setupMatchesFinder(setup: CrewSetup, mode: EncounterMode, target?: HostileOption | null) {
+  const targetNeedle = evidenceSearchName(target?.name).toLowerCase();
+  const groupMatch =
+    mode === "outpost"
+      ? setup.group === "Outposts"
+      : mode === "solo-armada"
+        ? /solo|solomada/i.test(`${setup.group} ${setup.encounter} ${setup.title}`)
+        : mode === "armada"
+          ? /armada/i.test(`${setup.group} ${setup.encounter} ${setup.title}`)
+          : !/outpost/i.test(setup.group) && !/solomada/i.test(`${setup.group} ${setup.encounter}`);
+
+  if (!groupMatch) return false;
+  if (!targetNeedle) return true;
+
+  const haystack = [
+    setup.title,
+    setup.encounter,
+    setup.ship,
+    ...(setup.ships ?? []),
+    ...(setup.focus ?? []),
+    ...(setup.notes ?? []),
+  ].filter(Boolean).join(" ").toLowerCase();
+
+  return haystack.includes(targetNeedle) || targetNeedle.includes(setup.encounter.toLowerCase());
+}
+
+function staticTechMatchesForRow(row: ObservedCrewResult, mode: EncounterMode) {
+  const targetText = observedTargetLabel(row).toLowerCase();
+  const matches = crewSetups.filter((setup) => {
+    if (!setupMatchesFinder(setup, mode, null)) return false;
+    const haystack = [
+      setup.title,
+      setup.encounter,
+      setup.ship,
+      ...(setup.ships ?? []),
+      ...(setup.focus ?? []),
+      ...(setup.notes ?? []),
+    ].filter(Boolean).join(" ").toLowerCase();
+    return targetText.includes(setup.encounter.toLowerCase()) || haystack.split(/\s+/).some((word) => word.length > 4 && targetText.includes(word));
+  });
+  const values = matches.flatMap((setup) => [...(setup.tech ?? []), ...(setup.boosts ?? [])]);
+  return Array.from(new Set(values)).slice(0, 10);
+}
+
+function copyObservedText(row: ObservedCrewResult) {
+  return [
+    `Observed setup: ${observedShipLabel(row)} vs ${observedTargetLabel(row)}`,
+    row.captain ? `Captain: ${row.captain}` : undefined,
+    row.bridge_officers ? `Bridge: ${row.bridge_officers}` : undefined,
+    row.below_deck_officers ? `Below deck: ${row.below_deck_officers}` : undefined,
+    `Evidence: ${row.battles} battles`,
+    `Net hull: ${formatNumber(row.avg_net_hull_damage_after_repairs)}`,
+    `Trade: ${formatNumber(row.avg_damage_exchange_ratio)}`,
+    `Mitigation: ${formatPercent(row.avg_overall_mitigation_pct)}`,
+    `Rounds: ${formatNumber(row.avg_rounds, 2)}`,
+  ].filter(Boolean).join("\n");
+}
+
 function copyText(setup: CrewSetup) {
   const captain = getCaptain(setup);
   return [
@@ -512,6 +780,8 @@ export function OfficerSetups() {
   const [query, setQuery] = useState("");
   const [shipFilter, setShipFilter] = useState("all");
   const [copied, setCopied] = useState<string | undefined>();
+  const [finderMode, setFinderMode] = useState<EncounterMode>("hostile");
+  const [selectedTarget, setSelectedTarget] = useState<HostileOption | null>(null);
   const gameData = useQuery({
     queryKey: ["game-data"],
     queryFn: async () => {
@@ -520,6 +790,54 @@ export function OfficerSetups() {
       return (await response.json()) as GameData;
     },
   });
+
+  const hostileOptions = useMemo(
+    () => gameData.data ? buildHostileOptions(gameData.data) : [],
+    [gameData.data],
+  );
+
+  const filteredHostileOptions = useMemo(
+    () => hostileOptions.filter((option) => targetMatchesMode(option, finderMode)),
+    [finderMode, hostileOptions],
+  );
+
+  React.useEffect(() => {
+    if (selectedTarget && !targetMatchesMode(selectedTarget, finderMode)) {
+      setSelectedTarget(null);
+    }
+  }, [finderMode, selectedTarget]);
+
+  const observedRecommendations = useQuery({
+    queryKey: ["officer-setup-finder", finderMode, selectedTarget?.name, selectedTarget?.level],
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      params.set("limit", "12");
+      params.set("days", "120");
+      params.set("encounter", finderMode);
+
+      const targetSearch = evidenceSearchName(selectedTarget?.name);
+      if (targetSearch) params.set("target", targetSearch);
+
+      const response = await fetch(`${LOCAL_SYNC_BASE_URL}/public/ai-assist/observed?${params.toString()}`);
+      if (!response.ok) throw new Error("Could not load observed crew evidence");
+      return (await response.json()) as ObservedResponse;
+    },
+    enabled: group === "Build Finder" && Boolean(selectedTarget?.name),
+    staleTime: 60 * 1000,
+  });
+
+  const sortedObservedRows = useMemo(
+    () =>
+      [...(observedRecommendations.data?.results ?? [])]
+        .sort((left, right) => observedGrindingScore(right) - observedGrindingScore(left))
+        .slice(0, 6),
+    [observedRecommendations.data?.results],
+  );
+
+  const fallbackSetups = useMemo(
+    () => crewSetups.filter((setup) => setupMatchesFinder(setup, finderMode, selectedTarget)).slice(0, 4),
+    [finderMode, selectedTarget],
+  );
 
   const visibleSetups = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -559,6 +877,12 @@ export function OfficerSetups() {
     window.setTimeout(() => setCopied(undefined), 2500);
   };
 
+  const handleCopyObserved = async (row: ObservedCrewResult) => {
+    await navigator.clipboard.writeText(copyObservedText(row));
+    setCopied(`${row.captain ?? "observed setup"} for ${observedTargetLabel(row)}`);
+    window.setTimeout(() => setCopied(undefined), 2500);
+  };
+
   return (
     <Frame title="Officer Setup Helper">
       <Box sx={{ py: 3 }}>
@@ -580,31 +904,215 @@ export function OfficerSetups() {
               >
                 {setupGroups.map((name) => <Tab key={name} value={name} label={name} />)}
               </Tabs>
-              <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
-                <TextField
-                  fullWidth
-                  label="Search officer, tech, encounter, note"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-                <FormControl sx={{ minWidth: 220 }}>
-                  <InputLabel id="crew-filter-label">Filter</InputLabel>
-                  <Select
-                    labelId="crew-filter-label"
-                    label="Filter"
-                    value={shipFilter}
-                    onChange={(event) => setShipFilter(event.target.value)}
-                    startAdornment={<FilterAltIcon fontSize="small" />}
-                  >
-                    <MenuItem value="all">All setups</MenuItem>
-                    {filterOptions.map((option) => <MenuItem key={option} value={option}>{option}</MenuItem>)}
-                  </Select>
-                </FormControl>
-              </Stack>
+              {group === "Build Finder" ? (
+                <Stack direction={{ xs: "column", lg: "row" }} spacing={2}>
+                  <FormControl sx={{ minWidth: { xs: "100%", lg: 220 } }}>
+                    <InputLabel id="finder-mode-label">Fight type</InputLabel>
+                    <Select
+                      labelId="finder-mode-label"
+                      label="Fight type"
+                      value={finderMode}
+                      onChange={(event) => setFinderMode(event.target.value as EncounterMode)}
+                    >
+                      <MenuItem value="hostile">Hostile</MenuItem>
+                      <MenuItem value="solo-armada">Solo armada</MenuItem>
+                      <MenuItem value="armada">Group armada</MenuItem>
+                      <MenuItem value="outpost">Outpost</MenuItem>
+                    </Select>
+                  </FormControl>
+                  <Autocomplete
+                    fullWidth
+                    options={filteredHostileOptions}
+                    value={selectedTarget}
+                    onChange={(_event, value) => setSelectedTarget(value)}
+                    getOptionLabel={(option) => option.label}
+                    isOptionEqualToValue={(option, value) => option.id === value.id}
+                    filterOptions={(options, state) => filterHostileOptions(options, state.inputValue)}
+                    loading={gameData.isLoading}
+                    noOptionsText={`No ${finderMode.replace("-", " ")} targets found`}
+                    renderInput={(params) => (
+                      <TextField
+                        {...params}
+                        label="Search or select hostile / target"
+                        placeholder={`Showing ${finderMode.replace("-", " ")} targets only`}
+                        InputProps={{
+                          ...params.InputProps,
+                          endAdornment: (
+                            <>
+                              {gameData.isLoading ? <CircularProgress color="inherit" size={18} /> : null}
+                              {params.InputProps.endAdornment}
+                            </>
+                          ),
+                        }}
+                      />
+                    )}
+                  />
+                </Stack>
+              ) : (
+                <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
+                  <TextField
+                    fullWidth
+                    label="Search officer, tech, encounter, note"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                  />
+                  <FormControl sx={{ minWidth: 220 }}>
+                    <InputLabel id="crew-filter-label">Filter</InputLabel>
+                    <Select
+                      labelId="crew-filter-label"
+                      label="Filter"
+                      value={shipFilter}
+                      onChange={(event) => setShipFilter(event.target.value)}
+                      startAdornment={<FilterAltIcon fontSize="small" />}
+                    >
+                      <MenuItem value="all">All setups</MenuItem>
+                      {filterOptions.map((option) => <MenuItem key={option} value={option}>{option}</MenuItem>)}
+                    </Select>
+                  </FormControl>
+                </Stack>
+              )}
               {copied && <Alert severity="success">Copied {copied}</Alert>}
             </Stack>
           </Paper>
 
+          {group === "Build Finder" ? (
+            <Stack spacing={2}>
+              <Paper variant="outlined" sx={{ p: 2 }}>
+                <Stack spacing={1.5}>
+                  <Stack direction="row" alignItems="center" spacing={1}>
+                    <Typography variant="h6">Observed Recommendations</Typography>
+                    {observedRecommendations.isFetching ? <CircularProgress size={18} /> : null}
+                  </Stack>
+                  <Typography variant="body2" color="text.secondary">
+                    Select a target to pull parsed battle-log evidence. The page ranks for grinding by repeat samples, low hull cost, trade ratio, mitigation, then combat score.
+                  </Typography>
+                  {!selectedTarget ? (
+                    <Alert severity="info">
+                      Pick a hostile or target above to load observed recommendations. Static setup matches below can still help with planning.
+                    </Alert>
+                  ) : null}
+                  {observedRecommendations.isError ? (
+                    <Alert severity="warning">Could not load observed battle evidence. Static setup suggestions are still shown below.</Alert>
+                  ) : null}
+                  {selectedTarget && !observedRecommendations.isFetching && !sortedObservedRows.length ? (
+                    <Alert severity="info">
+                      No observed rows matched this selection yet. Pick a broader fight type, clear the target, or use the static setup suggestions below as a starting plan.
+                    </Alert>
+                  ) : null}
+                </Stack>
+              </Paper>
+
+              {sortedObservedRows.length ? (
+                <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "1fr 1fr" }, gap: 2 }}>
+                  {sortedObservedRows.map((row, index) => (
+                    <Paper key={`${row.ship_name}-${row.target_family}-${row.captain}-${index}`} variant="outlined" sx={{ p: 2 }}>
+                      <Stack spacing={2}>
+                        <Stack direction="row" alignItems="flex-start" justifyContent="space-between" spacing={2}>
+                          <Box>
+                            <Typography variant="h6">
+                              #{index + 1} {row.captain ?? "Observed crew"} on {observedShipLabel(row)}
+                            </Typography>
+                            <Typography variant="body2" color="text.secondary">
+                              {observedTargetLabel(row)} · {row.battles} battle{row.battles === 1 ? "" : "s"} · {row.player_count ?? "n/a"} player{row.player_count === 1 ? "" : "s"}
+                            </Typography>
+                          </Box>
+                          <Button size="small" startIcon={<ContentCopyIcon />} onClick={() => handleCopyObserved(row)}>
+                            Copy
+                          </Button>
+                        </Stack>
+                        <Divider />
+                        <Box>
+                          <Typography variant="subtitle2" gutterBottom>Recommended Ship</Typography>
+                          <GameAssetAvatar
+                            asset={resolveShipAsset(row.ship_name ?? "", gameData.data)}
+                            label={observedShipLabel(row)}
+                            variant="chip"
+                            color="primary"
+                          />
+                        </Box>
+                        <Box>
+                          <Typography variant="subtitle2" gutterBottom>Bridge Seats</Typography>
+                          {bridgeOfficerList({
+                            id: `observed-${index}`,
+                            group: "Observed",
+                            title: row.captain ?? "Observed crew",
+                            encounter: observedTargetLabel(row),
+                            bridge: bridgeForSeatDisplay(row.bridge_officers, row.captain),
+                            captain: row.captain ?? splitNames(row.bridge_officers)[0] ?? null,
+                          }, gameData.data)}
+                        </Box>
+                        <Box>
+                          <Typography variant="subtitle2" gutterBottom>Below Deck</Typography>
+                          {pillList(splitNames(row.below_deck_officers), "default", gameData.data)}
+                        </Box>
+                        <Box>
+                          <Typography variant="subtitle2" gutterBottom>FT / CT / Boosts</Typography>
+                          {staticTechMatchesForRow(row, finderMode).length ? (
+                            <Stack spacing={0.75}>
+                              {pillList(staticTechMatchesForRow(row, finderMode), "secondary")}
+                              <Typography variant="caption" color="text.secondary">
+                                Static sheet suggestion. Keep exact FT, CT, projectile, and exos fixed when testing because the observed summary does not fully expose them yet.
+                              </Typography>
+                            </Stack>
+                          ) : (
+                            <Typography variant="body2" color="text.secondary">
+                              Not fully captured in this observed summary yet. Keep FT, CT, projectile, and exos fixed when testing this setup.
+                            </Typography>
+                          )}
+                        </Box>
+                        <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
+                          <Chip label={`Net hull ${formatNumber(row.avg_net_hull_damage_after_repairs)}`} color="primary" variant="outlined" />
+                          <Chip label={`Trade ${formatNumber(row.avg_damage_exchange_ratio)}`} variant="outlined" />
+                          <Chip label={`Mit ${formatPercent(row.avg_overall_mitigation_pct)}`} variant="outlined" />
+                          <Chip label={`Rounds ${formatNumber(row.avg_rounds, 2)}`} variant="outlined" />
+                          <Chip label={`Score ${formatNumber(row.avg_encounter_score)}`} variant="outlined" />
+                        </Stack>
+                      </Stack>
+                    </Paper>
+                  ))}
+                </Box>
+              ) : null}
+
+              <Paper variant="outlined" sx={{ p: 2 }}>
+                <Stack spacing={1}>
+                  <Typography variant="h6">Static Setup Sheet Matches</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    Use these when observed evidence is missing or too thin. They are planning suggestions, not proof from your logs.
+                  </Typography>
+                </Stack>
+              </Paper>
+              <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "1fr 1fr" }, gap: 2 }}>
+                {fallbackSetups.map((setup) => (
+                  <Paper key={setup.id} variant="outlined" sx={{ p: 2 }}>
+                    <Stack spacing={2}>
+                      <Stack direction="row" alignItems="flex-start" justifyContent="space-between" spacing={2}>
+                        <Box>
+                          <Typography variant="h6">{setup.title}</Typography>
+                          <Typography variant="body2" color="text.secondary">
+                            {setup.encounter}{getShipOptions(setup).length ? ` - ${getShipOptions(setup).join(" / ")}` : ""}
+                          </Typography>
+                        </Box>
+                        <Button size="small" startIcon={<ContentCopyIcon />} onClick={() => handleCopy(setup)}>
+                          Copy
+                        </Button>
+                      </Stack>
+                      <Divider />
+                      {bridgeOfficerList(setup, gameData.data)}
+                      <Box>
+                        <Typography variant="subtitle2" gutterBottom>Below Deck</Typography>
+                        {pillList(setup.belowDeck, "default", gameData.data)}
+                      </Box>
+                      <Box>
+                        <Typography variant="subtitle2" gutterBottom>FT / CT / Boosts</Typography>
+                        {pillList([...(setup.tech ?? []), ...(setup.boosts ?? [])], "secondary")}
+                      </Box>
+                      {setup.notes?.length ? <Alert severity="info">{setup.notes.join(" ")}</Alert> : null}
+                    </Stack>
+                  </Paper>
+                ))}
+              </Box>
+            </Stack>
+          ) : (
           <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", xl: "1fr 1fr" }, gap: 2 }}>
             {visibleSetups.map((setup) => (
               <Paper key={setup.id} variant="outlined" sx={{ p: 2 }}>
@@ -677,6 +1185,7 @@ export function OfficerSetups() {
               </Paper>
             ))}
           </Box>
+          )}
         </Stack>
       </Box>
     </Frame>

@@ -36,6 +36,10 @@ export interface OverviewProps {
   input: RawCombatLog;
   data: GameData;
   onOpenBuffs?: () => void;
+  viewer?: {
+    player_id?: string | number | null;
+    display_name?: string | null;
+  };
 }
 
 const officerVisuals = (ship: CombatLogShip, data: GameData, start: number, end: number) => {
@@ -158,6 +162,37 @@ const getSideShips = (allShips: CombatLogShip[], side: "initiator" | "target") =
 
 const sideLabel = (ships: CombatLogShip[]) => ships.map((ship) => ship.displayName).join(", ") || "Unknown";
 
+const normalizePlayerText = (value: unknown) =>
+  String(value ?? "")
+    .replace(/\[[^\]]+\]/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+const sideDisplayLabel = (side: "initiator" | "target") => side === "initiator" ? "initiator side" : "defender side";
+
+const chooseViewerSide = (
+  allShips: CombatLogShip[],
+  viewer?: OverviewProps["viewer"],
+): { side: "initiator" | "target"; matched: boolean } => {
+  const viewerPlayerId = String(viewer?.player_id ?? "").trim();
+  const viewerName = normalizePlayerText(viewer?.display_name);
+
+  if (viewerPlayerId || viewerName) {
+    const matched = allShips.find((ship) => {
+      if (viewerPlayerId && String(ship.playerId ?? "").trim() === viewerPlayerId) return true;
+      const shipName = normalizePlayerText(ship.displayName);
+      return Boolean(viewerName && shipName && (shipName === viewerName || shipName.includes(viewerName) || viewerName.includes(shipName)));
+    });
+
+    if (matched?.side === "initiator" || matched?.side === "target") {
+      return { side: matched.side, matched: true };
+    }
+  }
+
+  return { side: "initiator", matched: false };
+};
+
 const topBy = <T,>(items: T[], value: (item: T) => number) =>
   items.reduce<T | undefined>((best, item) => {
     if (!best) return item;
@@ -196,10 +231,15 @@ const BattleQuickRead = ({
   input,
   data,
   onOpenBuffs,
+  viewer,
 }: OverviewProps) => {
   const allShips = parsedData.allShips;
   const initiatorShips = getSideShips(allShips, "initiator");
   const targetShips = getSideShips(allShips, "target");
+  const viewerSide = chooseViewerSide(allShips, viewer);
+  const viewerShips = getSideShips(allShips, viewerSide.side);
+  const winnerSide = input.initiator_wins ? "initiator" : "target";
+  const viewerWon = viewerSide.side === winnerSide;
   const winner = input.initiator_wins ? sideLabel(initiatorShips) : sideLabel(targetShips);
   const loser = input.initiator_wins ? sideLabel(targetShips) : sideLabel(initiatorShips);
   const totalAttacks = allShips.reduce((sum, ship) => sum + parsedData.stats.ships[ship.shipId].damageOut.length, 0);
@@ -207,19 +247,19 @@ const BattleQuickRead = ({
     (sum, ship) => sum + parsedData.stats.ships[ship.shipId].damageOut.filter((sample) => sample.crit).length,
     0,
   );
-  const initiatorDamageOut = initiatorShips.reduce(
-    (sum, ship) => sum + sumDamage(parsedData.stats.ships[ship.shipId].damageOut),
+  const viewerDamageOut = viewerShips.reduce(
+    (sum, ship) => sum + sumDamage(parsedData.stats.ships[ship.shipId].damageOut) + (parsedData.stats.ships[ship.shipId].hullMeltOut ?? []).reduce((n, x) => n + x.damage_taken_hhp, 0),
     0,
   );
-  const initiatorDamageIn = initiatorShips.reduce(
-    (sum, ship) => sum + sumDamage(parsedData.stats.ships[ship.shipId].damageIn),
+  const viewerDamageIn = viewerShips.reduce(
+    (sum, ship) => sum + sumDamage(parsedData.stats.ships[ship.shipId].damageIn) + (parsedData.stats.ships[ship.shipId].hullMeltIn ?? []).reduce((n, x) => n + x.damage_taken_hhp, 0),
     0,
   );
-  const initiatorRepairs = initiatorShips.reduce(
+  const viewerRepairs = viewerShips.reduce(
     (sum, ship) => sum + parsedData.stats.ships[ship.shipId].hullRepairs.reduce((repairSum, repair) => repairSum + repair.hhp, 0),
     0,
   );
-  const topDamageShip = topBy(allShips, (ship) => sumDamage(parsedData.stats.ships[ship.shipId].damageOut));
+  const topDamageShip = topBy(allShips, (ship) => sumDamage(parsedData.stats.ships[ship.shipId].damageOut) + (parsedData.stats.ships[ship.shipId].hullMeltOut ?? []).reduce((n, x) => n + x.damage_taken_hhp, 0));
   const topMitigationShip = topBy(allShips, (ship) =>
     safeAverage(parsedData.stats.ships[ship.shipId].damageIn.map((sample) => sample.all_mitigation)),
   );
@@ -227,11 +267,28 @@ const BattleQuickRead = ({
   const battleTime = input.battle_time ? new Date(input.battle_time).toLocaleString() : "";
 
   const cards = [
-    { label: "Result", value: `${winner} won`, note: loser ? `against ${loser}` : "" },
+    {
+      label: viewerSide.matched ? "Your result" : "Result",
+      value: viewerSide.matched ? (viewerWon ? "You won" : "You lost") : `${winner} won`,
+      note: viewerSide.matched
+        ? `${sideDisplayLabel(viewerSide.side)}; winner was ${winner}`
+        : loser
+          ? `against ${loser}`
+          : "",
+      tone: viewerSide.matched ? (viewerWon ? "win" : "loss") : "neutral",
+    },
     { label: "Rounds", value: String(parsedData.battleLog.length), note: `${totalAttacks} attacks parsed` },
     { label: "Crit rate", value: formatOneDecimalPercent(totalAttacks ? totalCrits / totalAttacks : NaN), note: "all attacks" },
-    { label: "Your exchange", value: `${formatNumber(initiatorDamageOut)} / ${formatNumber(initiatorDamageIn)}`, note: "damage dealt / taken" },
-    { label: "Hull repair", value: formatNumber(initiatorRepairs), note: "initiator side" },
+    {
+      label: viewerSide.matched ? "Your exchange" : "Initiator exchange",
+      value: `${formatNumber(viewerDamageOut)} / ${formatNumber(viewerDamageIn)}`,
+      note: `damage dealt / taken (${sideDisplayLabel(viewerSide.side)})`,
+    },
+    {
+      label: viewerSide.matched ? "Your hull repair" : "Hull repair",
+      value: formatNumber(viewerRepairs),
+      note: sideDisplayLabel(viewerSide.side),
+    },
   ];
 
   return (
@@ -261,11 +318,36 @@ const BattleQuickRead = ({
           }}
         >
           {cards.map((card) => (
-            <Paper key={card.label} variant="outlined" sx={{ p: 1.25, borderRadius: 1 }}>
+            <Paper
+              key={card.label}
+              variant="outlined"
+              sx={{
+                p: 1.25,
+                borderRadius: 1,
+                borderColor:
+                  card.tone === "loss"
+                    ? "error.main"
+                    : card.tone === "win"
+                      ? "success.main"
+                      : "divider",
+                bgcolor:
+                  card.tone === "loss"
+                    ? "rgba(239, 68, 68, 0.14)"
+                    : card.tone === "win"
+                      ? "rgba(16, 185, 129, 0.10)"
+                      : "background.paper",
+              }}
+            >
               <Typography variant="caption" color="text.secondary">
                 {card.label}
               </Typography>
-              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+              <Typography
+                variant="subtitle1"
+                sx={{
+                  fontWeight: 800,
+                  color: card.tone === "loss" ? "error.light" : card.tone === "win" ? "success.light" : "text.primary",
+                }}
+              >
                 {card.value}
               </Typography>
               <Typography variant="caption" color="text.secondary">
@@ -287,7 +369,7 @@ const BattleQuickRead = ({
           <Box>
             <Typography variant="subtitle2">What stood out</Typography>
             <Typography variant="body2" color="text.secondary">
-              Top damage: {topDamageShip ? `${topDamageShip.displayName} (${formatNumber(sumDamage(parsedData.stats.ships[topDamageShip.shipId].damageOut))})` : "n/a"}.
+              Top damage: {topDamageShip ? `${topDamageShip.displayName} (${formatNumber(sumDamage(parsedData.stats.ships[topDamageShip.shipId].damageOut) + (parsedData.stats.ships[topDamageShip.shipId].hullMeltOut ?? []).reduce((n, x) => n + x.damage_taken_hhp, 0))})` : "n/a"}.
             </Typography>
             <Typography variant="body2" color="text.secondary">
               Best incoming mitigation: {topMitigationShip ? `${topMitigationShip.displayName} (${formatOneDecimalPercent(safeAverage(parsedData.stats.ships[topMitigationShip.shipId].damageIn.map((sample) => sample.all_mitigation)))})` : "n/a"}.
@@ -312,7 +394,7 @@ const BattleQuickRead = ({
           <Box>
             <Typography variant="subtitle2">Best next use</Typography>
             <Typography variant="body2" color="text.secondary">
-              Use this battle as a fact sheet. Select several similar battles from Completed Battles to compare crews or test one officer change at a time.
+              Use this battle as a fact sheet. Select several similar battles from Parsed Battle Logs to compare crews or test one officer change at a time.
             </Typography>
           </Box>
         </Box>
@@ -321,12 +403,12 @@ const BattleQuickRead = ({
   );
 };
 
-export const Overview = ({ parsedData, input, data, onOpenBuffs }: OverviewProps) => {
+export const Overview = ({ parsedData, input, data, onOpenBuffs, viewer }: OverviewProps) => {
   const allShips = parsedData.allShips;
 
   return (
     <Stack spacing={2}>
-      <BattleQuickRead parsedData={parsedData} input={input} data={data} onOpenBuffs={onOpenBuffs} />
+      <BattleQuickRead parsedData={parsedData} input={input} data={data} onOpenBuffs={onOpenBuffs} viewer={viewer} />
 
       <CombatLogTable
         
@@ -366,6 +448,14 @@ export const Overview = ({ parsedData, input, data, onOpenBuffs }: OverviewProps
         { cells: ["Research / tech / building buffs", ...allShips.map((ship) => activeBuffChips(ship, data, "other"))] },
         { cells: ["", ...allShips.map((ship) => "")] },
         { cells: ["OFFENSE", ...allShips.map((ship) => "")] },
+        ...(["polaron", "infusion"] as const).map((channel) => ({
+          cells: [
+            `${channel === "polaron" ? "Polaron" : "Infusion"} damage dealt`,
+            ...allShips.map((ship) => formatNumber(
+              parsedData.stats.ships[ship.shipId].damageOut.reduce((sum, sample) => sum + sample[`${channel}_damage`], 0),
+            )),
+          ],
+        })),
         {
           cells: [
             "Shots fired",
@@ -409,7 +499,7 @@ export const Overview = ({ parsedData, input, data, onOpenBuffs }: OverviewProps
         
         {
           cells: [
-            "Iso damage multiplier",
+            "Observed ISO/std damage ratio",
             ...allShips.map((ship) => formatMultiplier(isoDamageMultiplierTotal(ship, parsedData))),
           ],
         },
@@ -421,6 +511,24 @@ export const Overview = ({ parsedData, input, data, onOpenBuffs }: OverviewProps
         },
         { cells: ["", ...allShips.map((ship) => "")] },
         { cells: ["DEFENSE", ...allShips.map((ship) => "")] },
+        ...(["polaron", "infusion"] as const).flatMap((channel) => [
+          {
+            cells: [
+              `${channel === "polaron" ? "Polaron" : "Infusion"} damage received (before mitigation)`,
+              ...allShips.map((ship) => formatNumber(
+                parsedData.stats.ships[ship.shipId].damageIn.reduce((sum, sample) => sum + sample[`${channel}_damage`], 0),
+              )),
+            ],
+          },
+          {
+            cells: [
+              `${channel === "polaron" ? "Polaron" : "Infusion"} damage mitigated`,
+              ...allShips.map((ship) => formatNumber(
+                parsedData.stats.ships[ship.shipId].damageIn.reduce((sum, sample) => sum + sample[`${channel}_mitigated`], 0),
+              )),
+            ],
+          },
+        ]),
         {
           cells: [
             "Shots taken",

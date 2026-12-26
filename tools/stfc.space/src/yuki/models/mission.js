@@ -1,0 +1,27 @@
+export var MissionTaskType;
+(function (MissionTaskType) {
+    MissionTaskType[MissionTaskType["EventCount"] = 0] = "EventCount";
+    MissionTaskType[MissionTaskType["PropertyValueWatch"] = 1] = "PropertyValueWatch";
+    MissionTaskType[MissionTaskType["TargetDestination"] = 2] = "TargetDestination";
+    MissionTaskType[MissionTaskType["PlanetDestination"] = 3] = "PlanetDestination";
+    MissionTaskType[MissionTaskType["StarbaseModuleLevel"] = 4] = "StarbaseModuleLevel";
+    MissionTaskType[MissionTaskType["DefeatNpcInstantiated"] = 5] = "DefeatNpcInstantiated";
+    MissionTaskType[MissionTaskType["DefeatNpcGlobal"] = 6] = "DefeatNpcGlobal";
+    MissionTaskType[MissionTaskType["StartMining"] = 7] = "StartMining";
+    MissionTaskType[MissionTaskType["MineResources"] = 8] = "MineResources";
+    MissionTaskType[MissionTaskType["ReturnFleetToStation"] = 9] = "ReturnFleetToStation";
+    MissionTaskType[MissionTaskType["BuildFromBlueprint"] = 10] = "BuildFromBlueprint";
+    MissionTaskType[MissionTaskType["DummyObjective"] = 11] = "DummyObjective";
+    MissionTaskType[MissionTaskType["DilemmaObjective"] = 12] = "DilemmaObjective";
+    MissionTaskType[MissionTaskType["RecruitNewOfficer"] = 13] = "RecruitNewOfficer";
+    MissionTaskType[MissionTaskType["JoinAlliance"] = 14] = "JoinAlliance";
+    MissionTaskType[MissionTaskType["AttackStarbase"] = 15] = "AttackStarbase";
+    MissionTaskType[MissionTaskType["DonateResources"] = 16] = "DonateResources";
+    MissionTaskType[MissionTaskType["CompleteFactionMissions"] = 17] = "CompleteFactionMissions";
+    MissionTaskType[MissionTaskType["UpgradeShip"] = 18] = "UpgradeShip";
+    MissionTaskType[MissionTaskType["StockpileResources"] = 19] = "StockpileResources";
+    MissionTaskType[MissionTaskType["OfficerLevelAndRank"] = 20] = "OfficerLevelAndRank";
+    MissionTaskType[MissionTaskType["DefeatFactionShips"] = 21] = "DefeatFactionShips";
+    MissionTaskType[MissionTaskType["AssignOfficerToDrydock"] = 22] = "AssignOfficerToDrydock";
+    MissionTaskType[MissionTaskType["MoveStarbase"] = 23] = "MoveStarbase";
+})(MissionTaskType || (MissionTaskType = {}));

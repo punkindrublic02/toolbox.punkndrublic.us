@@ -23,7 +23,7 @@ _load_env_file(PROJECT_ROOT / ".env")
 _load_env_file(Path.cwd() / ".env")
 
 # Database pathing
-DB_PATH = os.getenv("STFC_DB_PATH", r"C:\Database\combatlogs.db")
+DB_PATH = os.getenv("STFC_DB_PATH", r"data/combatlogs.db")
 
 MCP_HOST = os.getenv("STFC_MCP_HOST", "127.0.0.1") 
 MCP_PORT = int(os.getenv("STFC_MCP_PORT", "8085")) 

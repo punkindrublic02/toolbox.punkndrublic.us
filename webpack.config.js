@@ -46,7 +46,7 @@ module.exports = {
     },
 
     output: {
-        filename: 'bundle.js',
+        filename: 'bundle.[contenthash].js',
         path: path.resolve(__dirname, 'dist'),
         publicPath: '/',
         clean: true,
@@ -113,7 +113,7 @@ module.exports = {
 
     plugins: [
         new HtmlWebpackPlugin({
-            title: 'STFC Tool',
+            title: 'STFC Toolbox | Battle Logs and Crew Analysis',
             template: 'assets/index.html',
         }),
         new webpack.DefinePlugin({
@@ -122,6 +122,13 @@ module.exports = {
         }),
         new CopyWebpackPlugin({
             patterns: [
+                { from: "*.glb", context: path.resolve(__dirname,"assets/replay-models"), to: "replay-models/[name][ext]", noErrorOnMissing: true },
+                {
+                    context: path.resolve(__dirname, "unity-import/Assets/primeassets/ship_cards"),
+                    from: "prefab_ship_*/ld/prefab_ship_*_card.png",
+                    to: "replay-cards/[name][ext]",
+                    noErrorOnMissing: true,
+                },
                 {
                     from: 'sitemap.xml',
                     context: path.resolve(__dirname),
@@ -135,8 +142,15 @@ module.exports = {
                     noErrorOnMissing: true,
                 },
                 {
+                    from: 'favicon.svg',
+                    context: path.resolve(__dirname, 'assets'),
+                    to: path.resolve(__dirname, 'dist'),
+                    noErrorOnMissing: true,
+                },
+                {
                     from: '*.json',
                     context: path.resolve(__dirname, 'game-data'),
+                    noErrorOnMissing: true,
                     to: path.resolve(__dirname, 'dist', 'data', 'game-data'),
                 },
                 {

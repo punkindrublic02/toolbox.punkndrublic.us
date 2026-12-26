@@ -105,7 +105,7 @@ function createContext(ship: CombatLogShip, parsedData: CombatLogParsedData) {
 function quickStats(context: ReturnType<typeof createContext>) {
     return [
         ["Damage multiplier", num(avg(context.damageMultiplierStd))],
-        ["Iso multiplier", num(avg(context.damageMultiplierIso))],
+        ["Observed ISO/std ratio", num(avg(context.damageMultiplierIso))],
         ["Apex mitigation", pct(avg(context.mitigationApex))],
         ["Iso mitigation", pct(avg(context.mitigationIso))],
         ["Std mitigation", pct(avg(context.mitigationStd))],

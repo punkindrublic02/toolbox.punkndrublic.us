@@ -86,7 +86,7 @@ export function BattleStats() {
   const [target, setTarget] = React.useState("");
   const [ship, setShip] = React.useState("");
   const [search, setSearch] = React.useState("");
-  const [days, setDays] = React.useState("14");
+  const [days, setDays] = React.useState("0");
   const [appliedFilters, setAppliedFilters] = React.useState<BattleStatsFilters | null>(null);
   const trimmedAccessToken = accessToken.trim();
 
@@ -103,10 +103,10 @@ export function BattleStats() {
   const stats = useQuery({
     queryKey: ["battle-stats", trimmedAccessToken, appliedFilters],
     queryFn: async () => {
-      const filters = appliedFilters ?? { encounter: "", target: "", ship: "", search: "", days: "14" };
+      const filters = appliedFilters ?? { encounter: "", target: "", ship: "", search: "", days: "0" };
       const params = new URLSearchParams();
       params.set("limit", "50");
-      params.set("days", filters.days || "14");
+      params.set("days", filters.days || "0");
       if (filters.encounter) params.set("encounter", filters.encounter);
       if (filters.target) params.set("target", filters.target);
       if (filters.ship) params.set("ship", filters.ship);
@@ -124,9 +124,10 @@ export function BattleStats() {
         }
         throw new Error(`Could not load battle stats: ${res.status}`);
       }
-      return await res.json() as { count: number; results: CrewResult[] };
+      return await res.json() as { count: number; results: CrewResult[]; analysis_status?: string; pending_events?: number; total_events?: number };
     },
     enabled: !!trimmedAccessToken && !!appliedFilters,
+    refetchInterval: (query) => query.state.data?.analysis_status === "updating" ? 3000 : false,
   });
 
   const applyFilters = React.useCallback(() => {
@@ -209,13 +210,11 @@ export function BattleStats() {
         </Stack>
 
         {!trimmedAccessToken ? <Alert severity="info">Enter your alliance token to load battle-log stats.</Alert> : null}
-        {trimmedAccessToken && !appliedFilters ? (
-          <Alert severity="info">
-            Battle Stats is an advanced rollup. It loads a recent window by default; use 30/90 days only for deeper audits.
-          </Alert>
-        ) : null}
         {stats.isError ? <Alert severity="error">{stats.error instanceof Error ? stats.error.message : "Could not load battle stats"}</Alert> : null}
-        {stats.isFetching ? <LinearProgress /> : null}
+        {stats.isFetching || stats.data?.analysis_status === "updating" ? <LinearProgress /> : null}
+        {stats.data?.analysis_status === "updating" && <Alert severity="info">
+          History updating: {stats.data.pending_events} of {stats.data.total_events} battles awaiting scores.
+        </Alert>}
 
         <TableContainer component={Paper} variant="outlined">
           <Table size="small">
@@ -273,7 +272,7 @@ export function BattleStats() {
           </Table>
         </TableContainer>
 
-        {trimmedAccessToken && appliedFilters && !stats.isLoading && !stats.data?.results?.length ? (
+        {trimmedAccessToken && appliedFilters && !stats.isLoading && stats.data?.analysis_status !== "updating" && !stats.data?.results?.length ? (
           <Alert severity="info">No battle-log stats matched those filters.</Alert>
         ) : null}
       </Stack>

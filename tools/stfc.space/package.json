@@ -1,0 +1,25 @@
+{
+  "name": "stfc-space-database",
+  "type": "module",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "tsc": "tsc",
+    "load": "node ./src/index.js",
+    "pretty": "prettier --write src"
+  },
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@types/node": "^20.11.20",
+    "json-stringify-pretty-compact": "^4.0.0",
+    "node-fetch": "^2.7.0",
+    "typescript": "^5.3.3"
+  },
+  "devDependencies": {
+    "@types/node-fetch": "^2.6.13",
+    "prettier": "3.2.5"
+  }
+}

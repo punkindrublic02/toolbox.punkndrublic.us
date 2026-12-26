@@ -4,6 +4,10 @@ import { BattleLogEvents } from "./constants";
 // Battle log parsing
 // ----------------------------------------------------------------------------
 
+export type ReplayEvent = CombatLogRoundEvent | CombatLogHullRepair | CombatLogHullMelt;
+// Keep the exact wire order without duplicating events in stored JSON.
+export const replayOrder = new WeakMap<CombatLogRound, ReplayEvent[]>();
+
 export interface CombatLogRound {
   hullRepairs: CombatLogHullRepair[];
   hullMelts: CombatLogHullMelt[];
@@ -47,6 +51,10 @@ export interface CombatLogRoundEventAttack {
   damage_iso_unmitigated: number;
   damage_iso_mitigated: number;
   damage_apex_mitigated: number;
+  damage_polaron?: number;
+  damage_polaron_mitigated?: number;
+  damage_infusion?: number;
+  damage_infusion_mitigated?: number;
   extra_values?: number[];
   triggers: CombatLogRoundEventAbility[];
 }
@@ -76,11 +84,11 @@ class InputStream<T> {
   constructor(public data: T[]) {}
 
   public peek(): T {
-    if (!this.hasMoreData) this.unexpectedEndOfInput();
+    if (!this.hasMoreData()) this.unexpectedEndOfInput();
     return this.data[this.i];
   }
   public read(): T {
-    if (!this.hasMoreData) this.unexpectedEndOfInput();
+    if (!this.hasMoreData()) this.unexpectedEndOfInput();
     return this.data[this.i++];
   }
   public readLiteral(expected: T) {
@@ -111,16 +119,24 @@ class InputStream<T> {
 function parseRound(input: InputStream<number>): CombatLogRound {
   const result: CombatLogRound = { subRounds: [], hullRepairs: [], hullMelts: [] };
 
+  const ordered: ReplayEvent[] = [];
+  replayOrder.set(result, ordered);
   input.readLiteral(BattleLogEvents.START_ROUND);
 
   while (true) {
     const x = input.peek();
     if (x === BattleLogEvents.START_SUB_ROUND) {
-      result.subRounds.push(parseSubRound(input));
+      const sub = parseSubRound(input);
+      result.subRounds.push(sub);
+      for (const event of sub.events) ordered.push(event);
     } else if (x === BattleLogEvents.HULL_REPAIR_START) {
-      result.hullRepairs.push(parseHullRepair(input));
+      const repair = parseHullRepair(input);
+      result.hullRepairs.push(repair);
+      ordered.push(repair);
     } else if (x === BattleLogEvents.HULL_MELT_START) {
-      result.hullMelts.push(parseHullMelt(input));
+      const melt = parseHullMelt(input);
+      result.hullMelts.push(melt);
+      ordered.push(melt);
     } else if (x === BattleLogEvents.END_ROUND) {
       input.readLiteral(BattleLogEvents.END_ROUND);
       return result;
@@ -259,8 +275,27 @@ function parseAttack(
       extra_values: [],
       triggers: [],
     };
-    while (input.peek() >= 0) {
+    // Damage residuals can be negative fractions (e.g. -0.003849). Only the
+    // actual block delimiters end the numeric payload, not the sign of a value.
+    while (input.hasMoreData() &&
+      input.peek() !== BattleLogEvents.OFFICER_ABILITIES_FIRING &&
+      input.peek() !== BattleLogEvents.END_ATTACK) {
+      const extraIndex = result.extra_values!.length;
+      if (!Number.isFinite(input.peek()) ||
+        (Number.isInteger(input.peek()) && input.peek() < 0 && extraIndex !== 3 && extraIndex !== 5)) {
+        input.unexpectedElement();
+      }
       result.extra_values?.push(input.read());
+    }
+    const extra = result.extra_values!;
+    // November 2026 format: two existing extension values, then full Polaron
+    // damage / mitigated Polaron, then full Infusion / mitigated Infusion.
+    // Keep the entire extension for inspection and future fields.
+    if (extra.length >= 6) {
+      result.damage_polaron = extra[2];
+      result.damage_polaron_mitigated = extra[3];
+      result.damage_infusion = extra[4];
+      result.damage_infusion_mitigated = extra[5];
     }
     while (input.peek() === BattleLogEvents.OFFICER_ABILITIES_FIRING) {
       result.triggers.push(...parseAbilities(input));

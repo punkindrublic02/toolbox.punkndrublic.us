@@ -1,3 +1,10 @@
+import { LOCAL_SYNC_BASE_URL } from "../../localSyncBase";
+export { LOCAL_SYNC_BASE_URL };
+import { SavedCrewsButton } from "./SendCrewToMod";
+import { ShipHangar } from "./ShipHangar";
+import { BattleReplay } from "./BattleReplay";
+import { getShipName } from "../util/combatLog";
+import { CrewFinder } from "./CrewFinder";
 import * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
@@ -10,6 +17,7 @@ import {
     Button,
     Checkbox,
     Chip,
+    CircularProgress,
     CssBaseline,
     Divider,
     Drawer,
@@ -25,11 +33,15 @@ import {
     Typography,
 } from "@mui/material";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
+import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
+import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import CompareArrowsIcon from "@mui/icons-material/CompareArrows";
 import LinkIcon from "@mui/icons-material/Link";
 import MenuIcon from "@mui/icons-material/Menu";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import SearchIcon from "@mui/icons-material/Search";
+import SendIcon from "@mui/icons-material/Send";
+import SmartToyIcon from "@mui/icons-material/SmartToy";
 
 import { Frame } from "../../components/Frame";
 import { DropZone } from "../../components/DropZone";
@@ -64,10 +76,22 @@ declare const process: {
     };
 };
 
-export const LOCAL_SYNC_BASE_URL =
-    window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
-        ? process.env.STFC_LOCAL_SYNC_URL_DEV || "http://127.0.0.1:8787"
-        : process.env.STFC_LOCAL_SYNC_URL_PROD || "/api";
+export async function fetchWithTransientRetry(input: RequestInfo | URL, init?: RequestInit, retries = 1, timeoutMs = 45_000) {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+    try {
+        return await fetch(input, {
+            ...init,
+            signal: init?.signal ?? controller.signal,
+        });
+    } catch (error) {
+        if (retries <= 0) throw error;
+        await new Promise((resolve) => window.setTimeout(resolve, 900));
+        return fetchWithTransientRetry(input, init, retries - 1, timeoutMs);
+    } finally {
+        window.clearTimeout(timeout);
+    }
+}
 
 type LogData =
     | { status: "empty" }
@@ -93,7 +117,13 @@ type CsvBattlePreview = {
     score: number;
 };
 
+type ViewerIdentity = {
+    player_id?: string | number | null;
+    display_name?: string | null;
+};
+
 type View =
+    | "replay"
     | "overview"
     | "battlelog"
     | "battlelograw"
@@ -107,25 +137,31 @@ type View =
     | "suggestions";
 
 interface ActiveViewProps {
+    battleId?: string | number;
     activeView: View;
     input: RawCombatLog;
     data: GameData;
     parsedData: CombatLogParsedData;
     onOpenBuffs?: () => void;
+    viewer?: ViewerIdentity;
 }
 
 function ActiveViewComponent({
     activeView,
+    battleId,
     input,
     data,
     parsedData,
     onOpenBuffs,
+    viewer,
 }: ActiveViewProps) {
     switch (activeView) {
+        case "replay":
+            return <BattleReplay battleId={battleId} key={String(battleId ?? input.battle_time)} input={input} data={data} parsedData={parsedData} />;
         case "overview":
-            return <Overview input={input} data={data} parsedData={parsedData} onOpenBuffs={onOpenBuffs} />;
+            return <Overview input={input} data={data} parsedData={parsedData} onOpenBuffs={onOpenBuffs} viewer={viewer} />;
         case "battlelog":
-            return <BattleLog input={input} data={data} parsedData={parsedData} raw_json={false} />;
+            return <BattleLog input={input} data={data} parsedData={parsedData} raw_json={false} viewer={viewer} />;
         case "battlelograw":
             return <BattleLogRaw input={input} />;
         case "ships":
@@ -145,7 +181,7 @@ function ActiveViewComponent({
         case "suggestions":
             return <Suggestions input={input} data={data} parsedData={parsedData} raw_json={false} />;
         default:
-            return <Overview input={input} data={data} parsedData={parsedData} />;
+            return <Overview input={input} data={data} parsedData={parsedData} viewer={viewer} />;
     }
 }
 
@@ -198,14 +234,63 @@ function buildCombatLogSummary(
 function formatAveragePercent(values: number[]) {
     const filtered = values.filter((value) => Number.isFinite(value));
     if (!filtered.length) return "n/a";
-    return `${(filtered.reduce((sum, value) => sum + value, 0) / filtered.length).toFixed(1)}%`;
+    return `${((filtered.reduce((sum, value) => sum + value, 0) / filtered.length) * 100).toFixed(1)}%`;
+}
+
+function normalizeViewerText(value: unknown) {
+    return String(value ?? "")
+        .replace(/\[[^\]]+\]/g, " ")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim();
+}
+
+function sideDescription(side: "initiator" | "target" | "unknown") {
+    if (side === "initiator") return "initiator/attacker side";
+    if (side === "target") return "target/defender side";
+    return "unknown side";
+}
+
+function chooseViewerSide(parsedData: CombatLogParsedData, viewer?: ViewerIdentity) {
+    const viewerPlayerId = String(viewer?.player_id ?? "").trim();
+    const viewerName = normalizeViewerText(viewer?.display_name);
+
+    if (viewerPlayerId || viewerName) {
+        const matched = parsedData.allShips.find((ship) => {
+            if (viewerPlayerId && String(ship.playerId ?? "").trim() === viewerPlayerId) return true;
+            const shipName = normalizeViewerText(ship.displayName);
+            return Boolean(viewerName && shipName && (shipName === viewerName || shipName.includes(viewerName) || viewerName.includes(shipName)));
+        });
+
+        if (matched?.side === "initiator" || matched?.side === "target") {
+            return { side: matched.side, matched: true, ships: parsedData.allShips.filter((ship) => ship.side === matched.side) };
+        }
+    }
+
+    return { side: "unknown" as const, matched: false, ships: [] };
+}
+
+function sumShipSamples(parsedData: CombatLogParsedData, ships: Array<{ shipId: number }>, key: "damageOut" | "damageIn") {
+    return ships.reduce((sum, ship) => {
+        const samples = parsedData.stats.ships[ship.shipId]?.[key] ?? [];
+        const melts = parsedData.stats.ships[ship.shipId]?.[key === 'damageOut' ? 'hullMeltOut' : 'hullMeltIn'] ?? [];
+        return sum + samples.reduce((inner: number, sample: any) => inner + (Number(sample.hhp) || 0) + (Number(sample.shp) || 0), 0) + melts.reduce((inner, melt) => inner + melt.damage_taken_hhp, 0);
+    }, 0);
+}
+
+function sumShipRepairs(parsedData: CombatLogParsedData, ships: Array<{ shipId: number }>) {
+    return ships.reduce((sum, ship) => {
+        const repairs = parsedData.stats.ships[ship.shipId]?.hullRepairs ?? [];
+        return sum + repairs.reduce((inner: number, repair: any) => inner + (Number(repair.hhp) || 0), 0);
+    }, 0);
 }
 
 function buildChatGptBattleContext(
     input: RawCombatLog,
     parsedData: CombatLogParsedData,
     gameData: GameData,
-    currentDbId?: number | string
+    currentDbId?: number | string,
+    viewer?: ViewerIdentity,
 ) {
     const analysisPayload = buildCombatLogAnalysisPayload(input, parsedData, gameData);
     const attacks = Object.values(parsedData.stats.ships).flatMap((ship: any) => ship.damageOut ?? []);
@@ -218,17 +303,32 @@ function buildChatGptBattleContext(
     const mitigation = formatAveragePercent(
         attacks.map((attack: any) => Number(attack.all_mitigation)).filter(Number.isFinite)
     );
-    const winner =
+    const winnerSide =
         input?.initiator_wins === true
             ? "initiator"
             : input?.initiator_wins === false
                 ? "target"
                 : "unknown";
+    const viewerSide = chooseViewerSide(parsedData, viewer);
+    const viewerResult =
+        viewerSide.side === "unknown" || winnerSide === "unknown"
+            ? "unknown"
+            : viewerSide.side === winnerSide
+                ? "WON"
+                : "LOST";
+    const viewerDamageOut = sumShipSamples(parsedData, viewerSide.ships, "damageOut");
+    const viewerDamageIn = sumShipSamples(parsedData, viewerSide.ships, "damageIn");
+    const viewerRepairs = sumShipRepairs(parsedData, viewerSide.ships);
 
     const lines = [
         "STFC battle context for ChatGPT/MCP analysis",
+        "CRITICAL PARSER RULE: winner side 'target' means the target/defender side won. It does NOT mean the target was killed.",
         `Battle database id: ${currentDbId ?? input.id ?? input.battle_id ?? "unknown"}`,
-        `Outcome: ${winner}`,
+        `Winner side: ${sideDescription(winnerSide)}`,
+        `Viewer/token side: ${viewerSide.matched ? sideDescription(viewerSide.side) : "not matched to a parsed side"}`,
+        `Viewer/token result: ${viewerResult}`,
+        `Viewer/token damage dealt/taken: ${formatCompactNumber(viewerDamageOut)} / ${formatCompactNumber(viewerDamageIn)}`,
+        `Viewer/token hull repair: ${formatCompactNumber(viewerRepairs)}`,
         `Rounds: ${parsedData.battleLog.length}`,
         `Attacks: ${attacks.length}`,
         `Critical hit rate: ${Number.isFinite(critRate) ? `${(critRate * 100).toFixed(1)}%` : "n/a"}`,
@@ -411,6 +511,14 @@ function formatSignedPercent(value: unknown) {
     return `${sign}${percent.toFixed(Math.abs(percent) < 10 ? 1 : 0)}%`;
 }
 
+function aiSourceLabel(source: unknown) {
+    const normalized = String(source ?? "").toLowerCase();
+    if (normalized.includes("local")) return "local evidence";
+    if (normalized.includes("swatbot")) return "SwatBot bridge";
+    if (normalized.includes("openai")) return "OpenAI";
+    return source ? String(source) : "STFC AI Assist";
+}
+
 
 
 
@@ -420,7 +528,10 @@ export function CombatLogNew() {
     const [logData, setLogData] = useState<LogData>({ status: "empty" });
     const [csvPreview, setCsvPreview] = useState<CsvBattlePreview | undefined>();
     const [csvPreviewLoading, setCsvPreviewLoading] = useState(false);
-    const [activeView, setActiveView] = useState<View>("overview");
+    const replayMode = new URLSearchParams(location.search).get("replay");
+    const sampleReplay = replayMode === "sample" && !routeBattleId;
+    const streaming = replayMode === "obs" || replayMode === "follow";
+    const [activeView, setActiveView] = useState<View>(replayMode ? "replay" : "overview");
     const [currentDbId, setCurrentDbId] = useState<number | string | undefined>();
     const [accessToken, setAccessToken] = useState(() => localStorage.getItem("stfcBattleAccessToken") ?? "");
     const [playerSearchName, setPlayerSearchName] = useState("");
@@ -431,6 +542,11 @@ export function CombatLogNew() {
     const [battleSearchError, setBattleSearchError] = useState<string | undefined>();
     const [copyMessage, setCopyMessage] = useState<string | undefined>();
     const [battleQuestion, setBattleQuestion] = useState("What should I learn from this battle?");
+    const [battleAiAnswer, setBattleAiAnswer] = useState<string | undefined>();
+    const [battleAiSource, setBattleAiSource] = useState<string | undefined>();
+    const [battleAiError, setBattleAiError] = useState<string | undefined>();
+    const [battleAiLoading, setBattleAiLoading] = useState(false);
+    const [navHidden, setNavHidden] = useState(false);
     const [selectedCompareIds, setSelectedCompareIds] = useState<Set<string>>(() => new Set());
     const [autoParsedIds, setAutoParsedIds] = useState<Set<string | number>>(
         () => new Set()
@@ -487,7 +603,7 @@ export function CombatLogNew() {
             }
             return await res.json();
         },
-        enabled: !!trimmedAccessToken,
+        enabled: !!trimmedAccessToken && !streaming && !sampleReplay && replayMode !== "hangar",
     });
 
     const tokenStatus = useQuery({
@@ -499,7 +615,7 @@ export function CombatLogNew() {
             if (!res.ok) throw new Error(`Token check failed: ${res.status}`);
             return await res.json();
         },
-        enabled: !!trimmedAccessToken,
+        enabled: !!trimmedAccessToken && !streaming && !sampleReplay && replayMode !== "hangar",
         retry: false,
     });
 
@@ -533,8 +649,8 @@ export function CombatLogNew() {
 
     const chatGptBattleContext = useMemo(() => {
         if (logData.status !== "success" || !parsedData || !gameData.data) return "";
-        return buildChatGptBattleContext(logData.data.journal, parsedData, gameData.data, currentDbId);
-    }, [currentDbId, gameData.data, logData, parsedData]);
+        return buildChatGptBattleContext(logData.data.journal, parsedData, gameData.data, currentDbId, tokenStatus.data?.client);
+    }, [currentDbId, gameData.data, logData, parsedData, tokenStatus.data?.client]);
 
     const chatGptPrompt = useMemo(() => {
         const question = battleQuestion.trim() || "What should I learn from this battle?";
@@ -543,9 +659,11 @@ export function CombatLogNew() {
 
     const mcpPrompt = useMemo(() => {
         const question = battleQuestion.trim() || "What should I learn from this battle?";
-        const battleId = currentDbId ?? logData.status === "success"
-            ? currentDbId ?? (logData.status === "success" ? logData.data.journal.id ?? logData.data.journal.battle_id : undefined)
-            : undefined;
+        const battleId =
+            currentDbId ??
+            (logData.status === "success"
+                ? logData.data.journal.id ?? logData.data.journal.battle_id
+                : undefined);
 
         return [
             "Use my STFC MCP tools if available.",
@@ -555,7 +673,9 @@ export function CombatLogNew() {
             "2. Use the battle id below to inspect the stored database data.",
             "3. Review parsed ships, officers, buffs, mitigation, hull repair, critical hits, and round events.",
             "4. Compare the database facts against the compact context below.",
-            "5. Answer from observed battle data first, then give practical crew/tech changes to test next.",
+            "5. Treat Viewer/token result as the user's result. If it says LOST, do not describe the user as winning.",
+            "6. Parser rule: winner side 'target' means the target/defender side won; it does not mean the target was killed.",
+            "7. Answer from observed battle data first, then give practical crew/tech changes to test next.",
             "",
             `Battle ID: ${battleId ?? "unknown"}`,
             "",
@@ -571,6 +691,62 @@ export function CombatLogNew() {
         if (!currentDbId) return window.location.href;
         return `${window.location.origin}/combatlog/${currentDbId}`;
     }, [currentDbId]);
+
+    const askBattleAi = useCallback(async () => {
+        const question = battleQuestion.trim() || "What should I learn from this battle?";
+        if (!chatGptBattleContext) {
+            setBattleAiError("Load a battle first so STFC AI Assist has facts to use.");
+            return;
+        }
+
+        setBattleAiLoading(true);
+        setBattleAiError(undefined);
+        setBattleAiAnswer(undefined);
+        setBattleAiSource(undefined);
+
+        try {
+            const battleId =
+                currentDbId ??
+                (logData.status === "success"
+                    ? logData.data.journal.id ?? logData.data.journal.battle_id ?? null
+                    : null);
+
+            const response = await fetchWithTransientRetry(`${LOCAL_SYNC_BASE_URL}/ai/stfc-ai-assist`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                    feature: "battle-log-detail",
+                    question,
+                    context: {
+                        source: "combatlog-detail",
+                        battle_id: battleId,
+                        instruction:
+                            "Use STFC battle-log facts only. Treat Viewer/token result as the user's result. If Viewer/token result is LOST, do not describe the user as winning or killing the target. Parser rule: winner side 'target' means target/defender side won, not that the target was killed. Do not guess hidden stats, officer levels, research, buildings, or game mechanics that are not present in the context. If evidence is missing, say what is missing.",
+                        compact_battle_context: chatGptBattleContext.slice(0, 11000),
+                    },
+                }),
+            }, 2);
+
+            const text = await response.text();
+            let body: any = {};
+            try {
+                body = text ? JSON.parse(text) : {};
+            } catch {
+                body = { answer: text };
+            }
+
+            if (!response.ok) {
+                throw new Error(body?.error || body?.detail || text || `STFC AI Assist returned ${response.status}`);
+            }
+
+            setBattleAiAnswer(String(body?.answer ?? body?.message ?? body?.text ?? JSON.stringify(body, null, 2)));
+            setBattleAiSource(body?.source);
+        } catch (error: any) {
+            setBattleAiError(error?.message || "STFC AI Assist failed to answer.");
+        } finally {
+            setBattleAiLoading(false);
+        }
+    }, [battleQuestion, chatGptBattleContext, currentDbId, logData]);
 
     
 
@@ -647,6 +823,15 @@ export function CombatLogNew() {
     );
 
 
+    useEffect(()=>{
+        if (!sampleReplay) return;
+        const abort = new AbortController();
+        fetch("/data/combatlog-data/example_raw_combat_log2.json",{signal:abort.signal})
+          .then(r=>r.json()).then(payload=>loadLogData(payload))
+          .catch(()=>{if(!abort.signal.aborted)setLogData({status:"error",details:"Sample unavailable"})});
+        return ()=>abort.abort();
+    },[sampleReplay,loadLogData]);
+
     const loadFromDb = useCallback(
         async (id: string | number) => {
             if (!id || id === "id") return;
@@ -686,7 +871,7 @@ export function CombatLogNew() {
     );
 
     useEffect(() => {
-        if (routeBattleId && trimmedAccessToken) {
+        if (routeBattleId && trimmedAccessToken && replayMode !== "hangar") {
             loadFromDb(routeBattleId);
         }
     }, [routeBattleId, trimmedAccessToken, loadFromDb]);
@@ -963,12 +1148,47 @@ export function CombatLogNew() {
         navigate(`/battle-compare?ids=${encodeURIComponent(ids.join(","))}`);
     };
 
+    // Only change the stream after the current battle finishes. Validate identity on the full log.
+    async function followLatest() {
+        const get = async (path: string) => {
+            const res = await fetch(LOCAL_SYNC_BASE_URL + path, {headers:authHeaders(),signal:AbortSignal.timeout(12000)});
+            if (!res.ok) throw Error("Replay feed unavailable");
+            return res.json();
+        };
+        const {client} = await get("/auth/me");
+        const player = String(client?.player_id ?? "");
+        if (!player || !currentDbId || !gameData.data) return;
+        const normalize = (name:unknown) => String(name ?? "").replace(/^\s*\[[^\]]+\]\s*/, "").trim().toLowerCase();
+        const names = new Set([client.display_name, ...parsedData.allShips.filter(s=>String(s.playerId)===player).map(s=>s.displayName)].map(normalize).filter(Boolean));
+        const recent = await get("/battle-summaries/recent?limit=20");
+        const next = recent.find((b:any)=>Number(b.id)>Number(currentDbId) && !b.parse_error &&
+            [b.display_attacker,b.display_defender,...(b.ship_visuals||[]).map((s:any)=>s.player_name||s.display_name)].some(n=>names.has(normalize(n))));
+        if (!next) return;
+        const row = await get("/battles/" + Number(next.id));
+        const content = normalizeBattlePayload(row.raw_json ?? row.data ?? row.journal ?? row.payload ?? row.parsed_json);
+        const parsed = parseAllData(content, gameData.data);
+        if (!parsed.battleLog.length || !parsed.allShips.some(s=>String(s.playerId)===player)) return;
+        setCurrentDbId(next.id);
+        setLogData({status:"success",data:content});
+    }
+    if (replayMode === "hangar") return <ShipHangar/>;
+    if (sampleReplay) return <Box sx={{background:"#050c1c",color:"white",minHeight:"100vh",p:2}}>
+      <Typography align="center">Sample battle · Augur and Enterprise</Typography>
+      {logData.status==="success" && parsedData && gameData.data ?
+        <BattleReplay input={logData.data.journal} data={gameData.data} parsedData={parsedData}/> :
+        logData.status==="error" || gameData.isError ? "Sample unavailable" : "Loading replay…"}
+    </Box>;
+    if (streaming) {
+        if (logData.status !== "success" || !gameData.data || !parsedData)
+            return <Box sx={{bgcolor:"#050c1c",color:"white",height:"100vh",p:4}}>{!trimmedAccessToken?"Sign in to the battle viewer first.":logData.status==="error"?"Battle unavailable":"Loading replay…"}</Box>;
+        return <BattleReplay obs onLoop={replayMode === "follow" ? followLatest : undefined} key={String(currentDbId)} input={logData.data.journal} data={gameData.data} parsedData={parsedData}/>;
+    }
     if (logData.status !== "success" || !gameData.data || !parsedData) {
         return (
-            <Frame title="Completed Battles">
+            <Frame title="Parsed Battle Logs">
                 <Box sx={{ py: { xs: 1, md: 2 } }}>
                     <Typography variant="h4" gutterBottom>
-                        Completed Battles & Parsed Battle Logs
+                        Parsed Battle Logs
                     </Typography>
                     <Typography color="text.secondary" sx={{ mb: 2, maxWidth: 900 }}>
                         Drag in a PC game CSV export for a no-token preview, open a stored battle with your token, or select specific saved battles to compare. CSV previews are not stored.
@@ -1062,7 +1282,7 @@ export function CombatLogNew() {
 
                             <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
                                 <Box>
-                                    <Typography variant="h6">Completed Battles</Typography>
+                                    <Typography variant="h6">Stored Battle Logs</Typography>
                                     <Typography variant="caption" color="text.secondary">
                                         {Array.isArray(recentBattles)
                                             ? `${recentBattles.length} loaded from local sync. Select only the battles you want to compare.`
@@ -1080,7 +1300,7 @@ export function CombatLogNew() {
                                         Send {selectedCompareIds.size || ""} to Compare
                                     </Button>
                                     <IconButton
-                                        aria-label="Refresh completed battles"
+                                        aria-label="Refresh stored battle logs"
                                         onClick={() => refetchRecentBattles()}
                                         disabled={!trimmedAccessToken || recentBattlesFetching}
                                         size="small"
@@ -1141,7 +1361,15 @@ export function CombatLogNew() {
                         edge="start"
                         color="inherit"
                         sx={{ mr: 2 }}
+                        onClick={() => setNavHidden((current) => !current)}
+                    >
+                        {navHidden ? <ChevronRightIcon /> : <ChevronLeftIcon />}
+                    </IconButton>
+                    <IconButton
+                        color="inherit"
+                        sx={{ mr: 1 }}
                         onClick={() => setLogData({ status: "empty" })}
+                        aria-label="Back to parsed battle logs"
                     >
                         <MenuIcon />
                     </IconButton>
@@ -1149,6 +1377,7 @@ export function CombatLogNew() {
                     <Typography variant="h6" sx={{ flexGrow: 1, minWidth: 0 }} noWrap>
                         {headerAttacker} vs {headerDefender}
                     </Typography>
+                    <SavedCrewsButton base={LOCAL_SYNC_BASE_URL}/>
                     <Stack direction="row" spacing={1}>
                         <Button
                             color="inherit"
@@ -1170,76 +1399,79 @@ export function CombatLogNew() {
                 </Toolbar>
             </AppBar>
 
-            <Drawer
-                variant="permanent"
-                sx={{
-                    width: drawerWidth,
-                    flexShrink: 0,
-                    [`& .MuiDrawer-paper`]: {
+            {!navHidden && (
+                <Drawer
+                    variant="permanent"
+                    sx={{
                         width: drawerWidth,
-                        boxSizing: "border-box",
-                    },
-                }}
-            >
-                <Toolbar />
-                <Box sx={{ overflow: "auto" }}>
-                    <Box sx={{ p: 2, pb: 0 }}>
-                        <TokenPanel compact />
-                    </Box>
-                    <Box
-                        component="form"
-                        onSubmit={searchBattlesByPlayer}
-                        sx={{ p: 2, pb: 1 }}
-                    >
-                        <Stack spacing={1}>
-                            <TextField
-                                size="small"
-                                fullWidth
-                                label="Player name"
-                                value={playerSearchName}
-                                onChange={(event) => setPlayerSearchName(event.target.value)}
-                            />
-                            <Stack direction="row" spacing={1} alignItems="center">
+                        flexShrink: 0,
+                        [`& .MuiDrawer-paper`]: {
+                            width: drawerWidth,
+                            boxSizing: "border-box",
+                        },
+                    }}
+                >
+                    <Toolbar />
+                    <Box sx={{ overflow: "auto" }}>
+                        <Box sx={{ p: 2, pb: 0 }}>
+                            <TokenPanel compact />
+                        </Box>
+                        <Box
+                            component="form"
+                            onSubmit={searchBattlesByPlayer}
+                            sx={{ p: 2, pb: 1 }}
+                        >
+                            <Stack spacing={1}>
                                 <TextField
                                     size="small"
-                                    label="Scan"
-                                    value={battleSearchScan}
-                                    onChange={(event) => setBattleSearchScan(event.target.value)}
-                                    sx={{ width: 120 }}
-                                    inputProps={{ inputMode: "numeric" }}
+                                    fullWidth
+                                    label="Player name"
+                                    value={playerSearchName}
+                                    onChange={(event) => setPlayerSearchName(event.target.value)}
                                 />
-                                <IconButton
-                                    type="submit"
-                                    aria-label="Search battles by player"
-                                    disabled={!trimmedAccessToken || !playerSearchName.trim() || battleSearchLoading}
-                                    size="small"
-                                >
-                                    <SearchIcon fontSize="small" />
-                                </IconButton>
+                                <Stack direction="row" spacing={1} alignItems="center">
+                                    <TextField
+                                        size="small"
+                                        label="Scan"
+                                        value={battleSearchScan}
+                                        onChange={(event) => setBattleSearchScan(event.target.value)}
+                                        sx={{ width: 120 }}
+                                        inputProps={{ inputMode: "numeric" }}
+                                    />
+                                    <IconButton
+                                        type="submit"
+                                        aria-label="Search battles by player"
+                                        disabled={!trimmedAccessToken || !playerSearchName.trim() || battleSearchLoading}
+                                        size="small"
+                                    >
+                                        <SearchIcon fontSize="small" />
+                                    </IconButton>
+                                </Stack>
                             </Stack>
-                        </Stack>
+                        </Box>
+
+                        <List>
+                            <MenuItem label="Overview" view="overview" />
+                            <MenuItem label="Watch Battle" view="replay" />
+                            <MenuItem label="Round Timeline" view="battlelog" />
+                            <MenuItem label="Raw Battle Log" view="battlelograw" />
+                            <MenuItem label="Ships" view="ships" />
+                            <MenuItem label="Officers" view="officers" />
+                            <MenuItem label="Buffs" view="buffs" />
+                            <MenuItem label="Loot" view="loot" />
+                            <MenuItem label="Stats" view="stats" />
+                        </List>
+
+                        <Divider />
+
+                        <List>
+                            <MenuItem label="Damage Graph" view="damage_graph" />
+                            <MenuItem label="Charts" view="charts" />
+                            <MenuItem label="Crew Suggestions" view="suggestions" />
+                        </List>
                     </Box>
-
-                    <List>
-                        <MenuItem label="Overview" view="overview" />
-                        <MenuItem label="Battle Log" view="battlelog" />
-                        <MenuItem label="Raw Battle Log" view="battlelograw" />
-                        <MenuItem label="Ships" view="ships" />
-                        <MenuItem label="Officers" view="officers" />
-                        <MenuItem label="Buffs" view="buffs" />
-                        <MenuItem label="Loot" view="loot" />
-                        <MenuItem label="Stats" view="stats" />
-                    </List>
-
-                    <Divider />
-
-                    <List>
-                        <MenuItem label="Damage Graph" view="damage_graph" />
-                        <MenuItem label="Charts" view="charts" />
-                        <MenuItem label="Crew Suggestions" view="suggestions" />
-                    </List>
-                </Box>
-            </Drawer>
+                </Drawer>
+            )}
 
             <Box
                 component="main"
@@ -1252,22 +1484,46 @@ export function CombatLogNew() {
                 }}
             >
                 <Toolbar />
+                {activeView === "overview" && currentDbId && trimmedAccessToken && (
+                    <CrewFinder key={currentDbId} data={gameData.data}
+                    fleet={parsedData.allShips.filter(s=>tokenStatus.data?.client?.player_id ? String(s.playerId)===String(tokenStatus.data.client.player_id):s.side==="initiator").map(s=>{
+                       const hull=s.fleetData.hull_ids?.[s.infoIndex]??s.fleetInfo.hull_ids?.[0];
+                       const record=gameData.data.ship[hull];
+                       return {name:getShipName(s,logData.data.journal,gameData.data),art:record?.art_id,faction:(record?.faction as any)?.loca_id};
+                    })}
+                    target={parsedData.allShips.filter(s => s.side === "target").map(s => getShipName(s, logData.data.journal, gameData.data))[0]} player={String(tokenStatus.data?.client?.player_id ?? "")} id={currentDbId} token={trimmedAccessToken} base={LOCAL_SYNC_BASE_URL} />
+                )}
                 <ActiveViewComponent
+                    battleId={currentDbId}
                     activeView={activeView}
                     input={logData.data.journal}
                     data={gameData.data}
                     parsedData={parsedData}
                     onOpenBuffs={() => setActiveView("buffs")}
+                    viewer={tokenStatus.data?.client}
                 />
                 <Paper variant="outlined" sx={{ mt: 3, p: 2 }}>
                     <Stack spacing={2}>
                         <Box>
-                            <Typography variant="h6">Ask ChatGPT</Typography>
+                            <Typography variant="h6">Ask STFC AI Assist</Typography>
                             <Typography variant="body2" color="text.secondary">
-                                Build a compact battle prompt for ChatGPT or your MCP-enabled chat.
+                                Ask the local AI bridge from this battle, or copy the same grounded prompt into ChatGPT/MCP.
                             </Typography>
                         </Box>
                         {copyMessage && <Alert severity="success">{copyMessage}</Alert>}
+                        {battleAiError && <Alert severity="error">{battleAiError}</Alert>}
+                        {battleAiAnswer && (
+                            <Box sx={{ border: "1px solid", borderColor: "divider", borderRadius: 1, p: 1.5, bgcolor: "background.default" }}>
+                                <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }}>
+                                    <SmartToyIcon fontSize="small" color="primary" />
+                                    <Typography variant="subtitle2">Answer</Typography>
+                                    <Chip size="small" label={aiSourceLabel(battleAiSource)} />
+                                </Stack>
+                                <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}>
+                                    {battleAiAnswer}
+                                </Typography>
+                            </Box>
+                        )}
                         <TextField
                             fullWidth
                             multiline
@@ -1279,6 +1535,14 @@ export function CombatLogNew() {
                         <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
                             <Button
                                 variant="contained"
+                                startIcon={battleAiLoading ? <CircularProgress size={16} color="inherit" /> : <SendIcon />}
+                                onClick={askBattleAi}
+                                disabled={battleAiLoading || !chatGptBattleContext}
+                            >
+                                Ask Local AI
+                            </Button>
+                            <Button
+                                variant="outlined"
                                 startIcon={<ContentCopyIcon />}
                                 onClick={() => copyText(chatGptPrompt, "Prompt copied")}
                             >

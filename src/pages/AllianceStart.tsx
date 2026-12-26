@@ -1,646 +1,262 @@
 import * as React from "react";
 import { Link as RouterLink } from "react-router-dom";
 import {
-  Alert,
-  AlertTitle,
-  Box,
-  Button,
-  Chip,
-  Divider,
-  FormControlLabel,
-  Link as MuiLink,
-  LinearProgress,
-  Paper,
-  Stack,
-  Switch,
-  TextField,
-  Typography,
+  Alert, Box, Button, Chip, Divider, FormControlLabel, Link, Paper, Snackbar, Stack,
+  Switch, TextField, Typography, ToggleButton, ToggleButtonGroup,
 } from "@mui/material";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
-import KeyIcon from "@mui/icons-material/Key";
-import SearchIcon from "@mui/icons-material/Search";
-import RestartAltIcon from "@mui/icons-material/RestartAlt";
-import SettingsIcon from "@mui/icons-material/Settings";
-import SmartToyIcon from "@mui/icons-material/SmartToy";
-
 import { Frame } from "../components/Frame";
-import { LOCAL_SYNC_BASE_URL } from "../combatlog/components/CombatLog";
+import { LOCAL_SYNC_BASE_URL } from "../localSyncBase";
 
 const TOKEN_KEY = "stfcBattleAccessToken";
+const NAME_KEY = "stfcPlayerName";
+const control = '[control]\nwebsite_crews = true\nwebsite_sync_target = "alliance"';
+function syncTarget(token: string) {
+  return [
+    "[sync.targets.alliance]",
+    'url = "https://battleapi.punkndrublic.us/submit"',
+    "token = " + JSON.stringify(token),
+    "battlelogs = true", "debug = false", "logging = true", "verify_ssl = true",
+  ].join("\n");
+}
+const transferLabels: Record<string,string> = {
+  queued: "Waiting for the mod to pick up the crew. Keep the game open. If the request expires, check the token and sync target in step 2.",
+  delivered: "The mod picked up the crew. Review Slot 1 and press Save in game before the request expires.",
+  submitted: "The mod submitted the crew. Check Slot 1 in game, then apply the preset to your ship.",
+  expired: "The five-minute window ended. Check your mod settings before sending again.",
+  rejected: "The mod rejected this crew. Check the officers and available seats in game.",
+};
 
-function makeToml(token: string) {
-  return `[sync.targets.alliance]
-url = "https://battleapi.punkndrublic.us/submit"
-token = "${token || "PASTE_YOUR_TOKEN_HERE"}"
-battlelogs = true
-debug = false
-logging = true
-verify_ssl = true`;
+async function api(path: string, token: string, method = "GET", body?: object) {
+  const response = await fetch(LOCAL_SYNC_BASE_URL + path, {
+    method, cache: "no-store", signal: AbortSignal.timeout(15000),
+    headers: {
+      ...(token ? {Authorization: "Bearer " + token} : {}),
+      ...(body ? {"Content-Type": "application/json"} : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result)
+    throw Error(result?.error || "The website API could not complete this request (HTTP " + response.status + ").");
+  return result;
 }
 
-function makeAiToolInstructions(token: string) {
-  const apiToken = token || "PASTE_YOUR_TOKEN_HERE";
-  return `STFC_API_BASE_URL=https://battleapi.punkndrublic.us
-STFC_API_TOKEN=${apiToken}
-STFC_AUTH_HEADER=Authorization: Bearer ${apiToken}
-
-SYSTEM_INSTRUCTION=You are connected to the STFC Toolbox for Star Trek Fleet Command alliance analytics. Use the STFC hosted API to answer questions about battle logs, crews, hostile efficiency, armadas, territory reminders, player scan context, and event planning. Never reveal tokens or raw private credentials. When answering, cite the battle, ship, target, crew, and observed result when available. If the database does not have enough evidence, say what data is missing.`;
+function Step({number, title, children}: {number:number; title:string; children:React.ReactNode}) {
+  return <Paper variant="outlined" sx={{p:{xs:2,sm:3},borderRadius:2}}>
+    <Stack spacing={2}>
+      <Stack direction="row" alignItems="center" spacing={1.5}>
+        <Chip label={number} color="primary" size="small"/>
+        <Typography variant="h6" component="h2">{title}</Typography>
+      </Stack>
+      {children}
+    </Stack>
+  </Paper>;
 }
-
-async function copyText(text: string) {
-  await navigator.clipboard.writeText(text);
-}
-
-const setupSteps = [
-  {
-    label: "1",
-    title: "Create your access token",
-    body:
-      "Use self-registration below or ask an admin for a token. Each player gets separate access so uploads can be managed without disrupting the rest of the alliance.",
-    icon: <KeyIcon color="primary" />,
-  },
-  {
-    label: "2",
-    title: "Install the community mod",
-    body:
-      "Install the STFC Community Mod, then open community_patch_settings.toml and paste the generated sync target block. Keep the token private.",
-    icon: <SettingsIcon color="primary" />,
-  },
-  {
-    label: "3",
-    title: "Restart STFC",
-    body:
-      "The mod reads the config during startup. After restart, completed battles should upload automatically.",
-    icon: <RestartAltIcon color="primary" />,
-  },
-  {
-    label: "4",
-    title: "Confirm the feed",
-    body:
-      "Save the same token in this browser, then open My Battles or Battle Stats to make sure new logs are arriving.",
-    icon: <SearchIcon color="primary" />,
-  },
-];
 
 export function AllianceStart() {
-  const [token, setToken] = React.useState(() => localStorage.getItem(TOKEN_KEY) ?? "");
-  const [playerName, setPlayerName] = React.useState(() => localStorage.getItem("stfcPlayerName") ?? "");
-  const [registerName, setRegisterName] = React.useState(() => localStorage.getItem("stfcPlayerName") ?? "");
-  const [registerAlliance, setRegisterAlliance] = React.useState("Alliance Name");
-  const [inviteCode, setInviteCode] = React.useState("");
-  const [generatedToken, setGeneratedToken] = React.useState("");
-  const [registering, setRegistering] = React.useState(false);
-  const [registerMessage, setRegisterMessage] = React.useState("");
-  const [registerError, setRegisterError] = React.useState("");
-  const [status, setStatus] = React.useState<"idle" | "checking" | "ok" | "bad">("idle");
-  const [message, setMessage] = React.useState("");
-  const [battlelogsShared, setBattlelogsShared] = React.useState(true);
-  const [sharingStatus, setSharingStatus] = React.useState<"idle" | "saving">("idle");
-  const [sharingMessage, setSharingMessage] = React.useState("");
-  const [sharingError, setSharingError] = React.useState("");
-  const trimmedToken = token.trim();
-  const configToken = generatedToken || trimmedToken;
-  const toml = makeToml(configToken);
-  const aiToolInstructions = makeAiToolInstructions(configToken);
-
-  const saveToken = React.useCallback((value: string) => {
-    setToken(value);
-    const trimmed = value.trim();
-    if (trimmed) localStorage.setItem(TOKEN_KEY, trimmed);
-    else localStorage.removeItem(TOKEN_KEY);
-    setStatus("idle");
-  }, []);
-
-  const savePlayerName = React.useCallback((value: string) => {
-    setPlayerName(value);
-    const trimmed = value.trim();
-    if (trimmed) localStorage.setItem("stfcPlayerName", trimmed);
-    else localStorage.removeItem("stfcPlayerName");
-  }, []);
-
-  const checkToken = React.useCallback(async () => {
-    if (!trimmedToken) {
-      setStatus("bad");
-      setMessage("Enter your alliance token first.");
-      return;
-    }
-    setStatus("checking");
-    setMessage("");
+  const [token,setToken] = React.useState(() => localStorage.getItem(TOKEN_KEY)?.trim() || "");
+  const [mode,setMode] = React.useState<"new"|"existing">(token ? "existing" : "new");
+  const [name,setName] = React.useState(() => localStorage.getItem(NAME_KEY) || "");
+  const [alliance,setAlliance] = React.useState("");
+  const [invite,setInvite] = React.useState("");
+  const [shared,setShared] = React.useState(true);
+  const [connected,setConnected] = React.useState(false);
+  const [busy,setBusy] = React.useState("");
+  const [error,setError] = React.useState("");
+  const [notice,setNotice] = React.useState("");
+  const [existingControl,setExistingControl] = React.useState(false);
+  const [existingSync,setExistingSync] = React.useState(false);
+  const [transfer,setTransfer] = React.useState("");
+  const [show,setShow] = React.useState(false);
+  const active = connected ? token.trim() : "";
+  const sections = [
+    {text:control, existing:existingControl, toggle:setExistingControl},
+    {text:syncTarget(active), existing:existingSync, toggle:setExistingSync},
+  ];
+  async function copy(value:string, label:string) {
     try {
-      const response = await fetch(`${LOCAL_SYNC_BASE_URL}/auth/me`, {
-        headers: { Authorization: `Bearer ${trimmedToken}` },
-      });
-      if (!response.ok) throw new Error(response.status === 403 ? "Token rejected by the API." : `API returned ${response.status}.`);
-      const body = await response.json();
-      setBattlelogsShared(Number(body.client?.battlelogs_shared ?? 1) !== 0);
-      setStatus("ok");
-      setMessage(`Token works for ${body.client?.display_name ?? "this member"}.`);
-    } catch (error) {
-      setStatus("bad");
-      setMessage(error instanceof Error ? error.message : "Token check failed.");
+      await navigator.clipboard.writeText(value);
+      setNotice(label + " copied. Keep your token private.");
+    } catch {
+      setNotice("Clipboard unavailable. Use Show token and copy the text manually.");
     }
-  }, [trimmedToken]);
-
-  const registerToken = React.useCallback(async () => {
-    const displayName = registerName.trim();
-    const allianceId = registerAlliance.trim();
-    if (!displayName) {
-      setRegisterError("Enter your player name first.");
-      return;
-    }
-    if (!allianceId) {
-      setRegisterError("Enter an alliance id or short alliance name.");
-      return;
-    }
-
-    setRegistering(true);
-    setRegisterError("");
-    setRegisterMessage("");
-    setGeneratedToken("");
-    try {
-      const response = await fetch(`${LOCAL_SYNC_BASE_URL}/auth/self-register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          display_name: displayName,
-          alliance_id: allianceId,
-          invite_code: inviteCode.trim() || undefined,
-          battlelogs_shared: battlelogsShared ? 1 : 0,
-        }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error ?? `API returned ${response.status}.`);
-
-      const newToken = String(body.api_key ?? "").trim();
-      setGeneratedToken(newToken);
-      setRegisterMessage(`Token created for ${body.display_name ?? displayName}. Save it now; it will not be shown again.`);
-      setBattlelogsShared(Number(body.battlelogs_shared ?? 1) !== 0);
-      savePlayerName(displayName);
-    } catch (error) {
-      setRegisterError(error instanceof Error ? error.message : "Could not create token.");
-    } finally {
-      setRegistering(false);
-    }
-  }, [inviteCode, registerAlliance, registerName, savePlayerName]);
-
-  const saveBattlelogSharing = React.useCallback(async () => {
-    if (!trimmedToken) {
-      setSharingError("Enter and save your alliance token first.");
-      return;
-    }
-
-    setSharingStatus("saving");
-    setSharingMessage("");
-    setSharingError("");
-    try {
-      const response = await fetch(`${LOCAL_SYNC_BASE_URL}/auth/me/battlelog-sharing`, {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${trimmedToken}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ battlelogs_shared: battlelogsShared ? 1 : 0 }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error ?? `API returned ${response.status}.`);
-      setBattlelogsShared(Number(body.battlelogs_shared ?? 1) !== 0);
-      setSharingMessage(battlelogsShared
-        ? "Battle-log sharing is on. Other token users can find your shared logs in searches."
-        : "Battle-log sharing is off. Only this token can pull your uploaded logs.");
-    } catch (error) {
-      setSharingError(error instanceof Error ? error.message : "Could not save battle-log sharing.");
-    } finally {
-      setSharingStatus("idle");
-    }
-  }, [battlelogsShared, trimmedToken]);
-
-  return (
-    <Frame title="Player Start">
-      <Stack spacing={3}>
-        <Box>
-          <Typography variant="h4" gutterBottom>
-            Player Start
-          </Typography>
-          <Typography color="text.secondary" sx={{ maxWidth: 860 }}>
-            Set up battle-log uploads, control how your data is shared, and jump into the tools your alliance uses for
-            crew testing, target selection, and territory planning.
-          </Typography>
+  }
+  async function run(action:string, task:()=>Promise<void>) {
+    setBusy(action);
+    setError("");
+    try { await task(); }
+    catch (e) {
+      const report = action === "status" ? setTransfer : setError;
+      report(e instanceof Error && e.name === "TimeoutError"
+        ? (action === "register" ? "Registration timed out. Check with an admin before registering again." : "The API timed out. Try again shortly.")
+        : e instanceof Error ? e.message : "Could not reach the API.");
+    } finally { setBusy(""); }
+  }
+  function connect() {
+    const registering = mode === "new";
+    void run(registering ? "register" : "connect", async () => {
+      const result = registering
+        ? await api("/auth/self-register", "", "POST", {
+            display_name:name.trim(), alliance_id:alliance.trim(), invite_code:invite.trim() || undefined,
+            battlelogs_shared:shared ? 1 : 0,
+          })
+        : await api("/auth/me", token.trim());
+      const client = registering ? result : result.client;
+      const key = registering ? String(result.api_key || "").trim() : token.trim();
+      if (!key || !Number.isSafeInteger(client?.id) || client.id <= 0)
+        throw Error("Use an individual player token for saved crews and transfers.");
+      const player = String(client.display_name || (registering ? name.trim() : ""));
+      setToken(key);
+      setName(player);
+      setShared(Number(client.battlelogs_shared ?? 1) !== 0);
+      setInvite("");
+      localStorage.setItem(TOKEN_KEY,key);
+      if (player) localStorage.setItem(NAME_KEY,player);
+      else localStorage.removeItem(NAME_KEY);
+      setConnected(true);
+    });
+  }
+  function disconnect() {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(NAME_KEY);
+    setConnected(false); setMode("existing"); setToken(""); setName(""); setAlliance("");
+    setTransfer(""); setError(""); setShow(false); setShared(true); setNotice("");
+  }
+  const sharing = <FormControlLabel control={<Switch checked={shared} disabled={!!busy}
+    onChange={e=>setShared(e.target.checked)}/>} label="Share my battle logs with other players who have access"/>;
+  const canConnect = mode === "new" ? name.trim().length >= 2 && !!alliance.trim() : !!token.trim();
+  const actions = {display:"flex",flexWrap:"wrap",gap:1};
+  const codeStyle = {m:0,p:1.5,bgcolor:"#101c2b",color:"#def3ff",borderRadius:1,
+    whiteSpace:"pre-wrap",overflowWrap:"anywhere",fontSize:14,lineHeight:1.65};
+  return <Frame title="Player Start">
+    <Stack spacing={2.5} sx={{maxWidth:920,mx:"auto",py:2,overflowWrap:"anywhere"}}>
+      <Box>
+        <Typography variant="h4" component="h1" gutterBottom>Connect your game</Typography>
+        <Typography color="text.secondary">Use one personal token for battle uploads and crew transfers.
+          Already set up? Open <strong>Saved crews</strong> in the top bar or go to{" "}
+          <Link component={RouterLink} to="/my-battles">My Battles</Link>.</Typography>
+      </Box>
+      <Step number={1} title={connected ? "Connected to the website" : "Get your personal token"}>
+        {!connected ? <>
+          <ToggleButtonGroup exclusive size="small" value={mode} disabled={!!busy}
+            onChange={(_,v)=>{if(v){setMode(v);setError("");}}} aria-label="Account setup">
+            <ToggleButton value="new">Register</ToggleButton>
+            <ToggleButton value="existing">I have a token</ToggleButton>
+          </ToggleButtonGroup>
+          {mode === "new" ? <>
+            <Typography>Register once with your in-game name and alliance tag. If you already upload battles,
+              use the token from your mod settings instead.</Typography>
+            <Stack direction={{xs:"column",sm:"row"}} spacing={1.5}>
+              <TextField fullWidth label="Player name" inputProps={{maxLength:80}} required value={name}
+                onChange={e=>setName(e.target.value)} disabled={!!busy}/>
+              <TextField fullWidth label="Alliance tag or name" required inputProps={{maxLength:80}}
+                value={alliance} onChange={e=>setAlliance(e.target.value)} disabled={!!busy}/>
+              <TextField fullWidth label="Invite code" helperText="Only if required" value={invite}
+                onChange={e=>setInvite(e.target.value)} disabled={!!busy}/>
+            </Stack>
+            {sharing}
+          </> : <>
+            <Typography>Use the token under <code>[sync.targets.alliance]</code> without the quotation marks.
+              If you lost it, ask an admin for a replacement.</Typography>
+            <TextField label="Personal token" type="password" autoComplete="off" value={token}
+              onChange={e=>setToken(e.target.value)} disabled={!!busy}/>
+          </>}
+          <Typography color="text.secondary" variant="body2">Connecting saves this token in this browser.
+            Only continue on a trusted device.</Typography>
+          <Box><Button variant="contained" disabled={!!busy || !canConnect} onClick={connect}>
+            {busy ? "Connecting…" : mode === "new" ? "Create token and connect" : "Verify and connect"}
+          </Button></Box>
+        </> : <>
+          <Alert severity="success">Connected as {name || "an individual player"}. Your token is saved in this browser.
+            Keep a private backup before clearing browser data.</Alert>
+          <TextField label="Personal token" type={show ? "text" : "password"} value={active} InputProps={{readOnly:true}}/>
+          <Box sx={actions}>
+            <Button variant="outlined" startIcon={<ContentCopyIcon/>} onClick={()=>copy(active,"Token")}>Copy token</Button>
+            <Button onClick={()=>setShow(!show)}>{show ? "Hide token" : "Show token"}</Button>
+            <Button disabled={!!busy} onClick={disconnect}>Forget token on this device</Button>
+          </Box>
+          <Divider/>
+          {sharing}
+          <Box><Button disabled={!!busy} onClick={()=>run("sharing",async()=>{
+            const result = await api("/auth/me/battlelog-sharing",active,"PATCH",{battlelogs_shared:shared ? 1 : 0});
+            setShared(Number(result.battlelogs_shared)!==0);
+            setNotice("Battle log sharing updated.");
+          })}>Save sharing preference</Button></Box>
+        </>}
+        {error && busy !== "status" && <Alert severity="warning">{error}</Alert>}
+      </Step>
+      <Step number={2} title="Update the mod settings">
+        <Typography>Close STFC. Use a PC mod build that supports website crews. Back up{" "}
+          <code>community_patch_settings.toml</code> in the active mod folder and open it in a text editor.</Typography>
+        <Typography>Find each heading below. If it already exists, turn on its switch and update the matching
+          keys inside that section. Keep unrelated settings. If it is missing, leave the switch off and append
+          the whole block at the end of the file.</Typography>
+        {!connected && <Alert severity="info">Complete step 1 to copy settings with your personal token.</Alert>}
+        {sections.map(({text,existing,toggle},i)=>{
+          const [heading,...lines] = text.split("\n");
+          const block = existing ? lines.join("\n") : text;
+          return <Stack key={heading} spacing={1}>
+            <FormControlLabel control={<Switch checked={existing} onChange={e=>toggle(e.target.checked)}/>}
+              label={heading + " already exists"}/>
+            <Box component="pre" sx={codeStyle}>{i===1 && (!active || !show)
+              ? block.replace(/^token = .*$/m,'token = "<personal token>"') : block}</Box>
+            <Box><Button startIcon={<ContentCopyIcon/>} disabled={!connected}
+              onClick={()=>copy(block,heading)}>{existing ? "Copy settings only" : "Copy section"} {heading}</Button></Box>
+          </Stack>;
+        })}
+        {connected && !existingControl && !existingSync && <Box><Button variant="contained"
+          onClick={()=>copy(control+"\n\n"+syncTarget(active),"Both sections")}>Copy both sections</Button></Box>}
+        <Typography variant="body2">The copy buttons include the real token in the sync section even when it is hidden.
+          Avoid duplicate headings and keys. Save the file and restart STFC.</Typography>
+      </Step>
+      <Step number={3} title="Test uploads and crew transfers">
+        <Typography>Fight a battle, then check <Link component={RouterLink} to="/my-battles">My Battles</Link> for the new log.
+          An upload alone does not confirm that the mod can receive crews.</Typography>
+        <Typography>In Crew Finder, use the save icon to name a crew. Open <strong>Saved crews</strong> in the top bar,
+          choose <strong>Send to mod</strong>, then review the preset name and officers before confirming.</Typography>
+        <Alert severity="warning">Only send when you are ready to replace preset Slot 1. Keep the game open.
+          Once the mod receives the crew, press Save on Slot 1 within five minutes of sending, then apply the preset to your ship.
+          Only one transfer can be pending at a time.</Alert>
+        <Box sx={actions}>
+          <Button variant="outlined" disabled={!active || !!busy} onClick={()=>run("status",async()=>{
+            setTransfer("");
+            const {request} = await api("/mod/crew-requests/latest",active);
+            setTransfer(request ? request.preset_name + " — " + request.status + ". " +
+              (transferLabels[request.status] || "Check the mod in game.") : "No transfer requests yet for this account.");
+          })}>{busy==="status" ? "Checking…" : "Check latest transfer"}</Button>
+          <Button component={RouterLink} to="/combatlog">Battle logs</Button>
+          <Button component={RouterLink} to="/battle-stats">Battle stats</Button>
+          <Button component={RouterLink} to="/ship-comparison">Ship comparison</Button>
         </Box>
-
-        <Paper
-          variant="outlined"
-          sx={{
-            p: 2.5,
-            borderColor: "primary.main",
-            background:
-              "linear-gradient(135deg, rgba(25,118,210,0.10), rgba(0,188,212,0.06) 45%, rgba(255,193,7,0.08))",
-          }}
-        >
-          <Stack spacing={2}>
-            <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ xs: "flex-start", md: "center" }}>
-              <Box sx={{ flex: 1 }}>
-                <Typography variant="h5" gutterBottom>
-                  Turn battle logs into alliance intelligence
-                </Typography>
-                <Typography color="text.secondary">
-                  Uploads give the alliance searchable evidence: which crews worked, which targets paid off, and which
-                  fights are worth repeating. You can still drag a CSV into Completed Battles for a private one-off review.
-                </Typography>
-              </Box>
-              <Button
-                component={MuiLink}
-                href="https://github.com/punkindrublic02/STFC_MPC_BATTLELOG"
-                target="_blank"
-                rel="noreferrer"
-                variant="outlined"
-                sx={{ textDecoration: "none" }}
-              >
-                GitHub README
-              </Button>
-            </Stack>
-
-            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(4, 1fr)" }, gap: 1.5 }}>
-              {setupSteps.map((step) => (
-                <Paper key={step.title} variant="outlined" sx={{ p: 1.75, height: "100%" }}>
-                  <Stack spacing={1.25}>
-                    <Stack direction="row" spacing={1} alignItems="center">
-                      <Chip label={step.label} color="primary" size="small" />
-                      {step.icon}
-                    </Stack>
-                    <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-                      {step.title}
-                    </Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      {step.body}
-                    </Typography>
-                  </Stack>
-                </Paper>
-              ))}
-            </Box>
-          </Stack>
-        </Paper>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={1.5}>
-            <Typography variant="h6">Downloads</Typography>
-            <Typography color="text.secondary">
-              Start with the official PC client. Add the community mod only when you are ready to upload battle logs.
-            </Typography>
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-              <Button
-                component={MuiLink}
-                href="https://startrekfleetcommand.com/"
-                target="_blank"
-                rel="noreferrer"
-                variant="contained"
-                sx={{ textDecoration: "none" }}
-              >
-                Official STFC Download
-              </Button>
-              <Button
-                component={MuiLink}
-                href="https://github.com/netniv/stfc-mod/releases/tag/v1.1.4"
-                target="_blank"
-                rel="noreferrer"
-                variant="outlined"
-                sx={{ textDecoration: "none" }}
-              >
-                STFC Community Mod v1.1.4
-              </Button>
-            </Stack>
-            <Alert severity="info">
-              The community mod is open source and separate from the official game. Keep the two links clear when helping
-              alliance members set up.
-            </Alert>
-          </Stack>
-        </Paper>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={1.5}>
-            <Typography variant="h6">What the site can prove</Typography>
-            <Typography color="text.secondary">
-              This site is built around uploaded battle logs. A battle can have three evidence levels:
-            </Typography>
-            <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(3, 1fr)" }, gap: 1.5 }}>
-              <Paper variant="outlined" sx={{ p: 1.5 }}>
-                <Typography variant="subtitle2">Stored</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  The raw battle exists in the database. It can be opened, copied, and inspected.
-                </Typography>
-              </Paper>
-              <Paper variant="outlined" sx={{ p: 1.5 }}>
-                <Typography variant="subtitle2">Parsed facts</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Ships, officers, rounds, damage, buffs, repairs, and readable battle text were decoded.
-                </Typography>
-              </Paper>
-              <Paper variant="outlined" sx={{ p: 1.5 }}>
-                <Typography variant="subtitle2">Scored evidence</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  The battle can be compared against similar stored battles for rankings, trends, and test ideas.
-                </Typography>
-              </Paper>
-            </Box>
-            <Alert severity="info">
-              AI answers should say which level is available. If only parsed facts exist, the AI can explain what happened,
-              but should not claim a crew is best. If scored evidence exists, it can compare the result to similar battles.
-            </Alert>
-          </Stack>
-        </Paper>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={2}>
-            <Stack direction="row" spacing={1} alignItems="center">
-              <Chip color="success" label="New" />
-              <Typography variant="h6">Self-register for an access token</Typography>
-            </Stack>
-            <Typography color="text.secondary">
-              Create your own upload/API token, then save it in the mod config. The token is only shown once.
-            </Typography>
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} alignItems={{ xs: "stretch", md: "center" }}>
-              <TextField
-                label="Your player name"
-                value={registerName}
-                onChange={(event) => setRegisterName(event.target.value)}
-                size="small"
-                sx={{ minWidth: 220 }}
-              />
-              <TextField
-                label="Alliance"
-                value={registerAlliance}
-                onChange={(event) => setRegisterAlliance(event.target.value)}
-                size="small"
-                sx={{ minWidth: 180 }}
-              />
-              <TextField
-                label="Invite code"
-                value={inviteCode}
-                onChange={(event) => setInviteCode(event.target.value)}
-                size="small"
-                sx={{ minWidth: 160 }}
-                helperText="Only needed if registration is locked"
-              />
-              <Button variant="contained" startIcon={<KeyIcon />} onClick={registerToken} disabled={registering}>
-                Create Token
-              </Button>
-            </Stack>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={battlelogsShared}
-                  onChange={(event) => setBattlelogsShared(event.target.checked)}
-                />
-              }
-              label="Share my battle logs with other token users"
-            />
-            <Typography variant="body2" color="text.secondary">
-              On lets other approved token users find your logs in hostile, ship, crew, and matching battle searches.
-              Off keeps your uploads private to this token.
-            </Typography>
-            {registering ? <LinearProgress /> : null}
-            {registerError ? <Alert severity="warning">{registerError}</Alert> : null}
-            {registerMessage ? (
-              <Alert severity="success">
-                <AlertTitle>{registerMessage}</AlertTitle>
-                <Stack spacing={1}>
-                  <Box
-                    component="pre"
-                    sx={{
-                      m: 0,
-                      p: 1.5,
-                      overflow: "auto",
-                      bgcolor: "grey.950",
-                      color: "grey.100",
-                      borderRadius: 1,
-                      fontSize: 13,
-                    }}
-                  >
-                    {generatedToken}
-                  </Box>
-                  <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                    <Button variant="outlined" startIcon={<ContentCopyIcon />} onClick={() => copyText(generatedToken)}>
-                      Copy Token
-                    </Button>
-                    <Button variant="outlined" onClick={() => saveToken(generatedToken)}>
-                      Use On This Browser
-                    </Button>
-                  </Stack>
-                </Stack>
-              </Alert>
-            ) : null}
-          </Stack>
-        </Paper>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={2}>
-            <Stack direction={{ xs: "column", md: "row" }} spacing={1.5} alignItems={{ xs: "stretch", md: "center" }}>
-              <TextField
-                label="Access token"
-                type="password"
-                value={token}
-                onChange={(event) => saveToken(event.target.value)}
-                size="small"
-                sx={{ minWidth: 300 }}
-              />
-              <TextField
-                label="Your player name"
-                value={playerName}
-                onChange={(event) => savePlayerName(event.target.value)}
-                size="small"
-                sx={{ minWidth: 220 }}
-              />
-              <Button variant="contained" startIcon={<KeyIcon />} onClick={checkToken} disabled={status === "checking"}>
-                Check Token
-              </Button>
-              <Button component={RouterLink} to="/my-battles" variant="outlined" startIcon={<SearchIcon />}>
-                My Battles
-              </Button>
-            </Stack>
-            {status === "checking" ? <LinearProgress /> : null}
-            {message ? <Alert severity={status === "ok" ? "success" : "warning"}>{message}</Alert> : null}
-          </Stack>
-        </Paper>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={2}>
-            <Typography variant="h6">Battle-log sharing</Typography>
-            <Typography color="text.secondary">
-              This controls whether other approved token users can review your uploaded battle logs when they search by hostile,
-              ship, crew, player, or matching combat context. Private logs stay available only through your own token.
-            </Typography>
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} alignItems={{ xs: "stretch", sm: "center" }}>
-              <FormControlLabel
-                control={
-                  <Switch
-                    checked={battlelogsShared}
-                    onChange={(event) => setBattlelogsShared(event.target.checked)}
-                  />
-                }
-                label={battlelogsShared ? "Sharing on" : "Sharing off"}
-              />
-              <Button
-                variant="contained"
-                onClick={saveBattlelogSharing}
-                disabled={!trimmedToken || sharingStatus === "saving"}
-              >
-                Save Sharing
-              </Button>
-            </Stack>
-            {sharingStatus === "saving" ? <LinearProgress /> : null}
-            {sharingMessage ? <Alert severity="success">{sharingMessage}</Alert> : null}
-            {sharingError ? <Alert severity="warning">{sharingError}</Alert> : null}
-          </Stack>
-        </Paper>
-
-        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" }, gap: 2 }}>
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Stack spacing={2}>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Chip color="primary" label="1" />
-                <Typography variant="h6">Add the upload config</Typography>
-              </Stack>
-              <Typography color="text.secondary">
-                Put this in community_patch_settings.toml, then restart the mod/game so new battle logs upload.
-              </Typography>
-              <Box
-                component="pre"
-                sx={{
-                  m: 0,
-                  p: 1.5,
-                  overflow: "auto",
-                  bgcolor: "grey.950",
-                  color: "grey.100",
-                  borderRadius: 1,
-                  fontSize: 13,
-                }}
-              >
-                {toml}
-              </Box>
-              <Button variant="outlined" startIcon={<ContentCopyIcon />} onClick={() => copyText(toml)}>
-                Copy TOML
-              </Button>
-            </Stack>
-          </Paper>
-
-          <Paper variant="outlined" sx={{ p: 2 }}>
-            <Stack spacing={2}>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Chip color="primary" label="2" />
-                <Typography variant="h6">Use the data</Typography>
-              </Stack>
-              <Stack spacing={1.25}>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <CheckCircleIcon color="success" fontSize="small" />
-                  <Typography>Search your latest battles by player name.</Typography>
-                </Stack>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <CheckCircleIcon color="success" fontSize="small" />
-                  <Typography>Compare crews by hostile, armada, PvP, or outpost context.</Typography>
-                </Stack>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <CheckCircleIcon color="success" fontSize="small" />
-                  <Typography>Open battle logs when something looks wrong or interesting.</Typography>
-                </Stack>
-              </Stack>
-              <Divider />
-              <Stack direction={{ xs: "column", sm: "row" }} spacing={1}>
-                <Button component={RouterLink} to="/battle-stats" variant="contained">
-                  Crew Results
-                </Button>
-                <Button component={RouterLink} to="/ship-comparison" variant="outlined">
-                  Ship Compare
-                </Button>
-                <Button component={RouterLink} to="/combatlog" variant="outlined">
-                  Battle Logs
-                </Button>
-              </Stack>
-            </Stack>
-          </Paper>
-        </Box>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={2}>
-            <Stack direction="row" spacing={1} alignItems="center">
-              <SmartToyIcon color="primary" />
-              <Typography variant="h6">Using ChatGPT or Claude with MPC</Typography>
-            </Stack>
-            <Typography color="text.secondary">
-              Copy the values below into your ChatGPT or Claude MPC setup. This lets the assistant read approved
-              STFC Toolbox data through the hosted API using the member's access token.
-            </Typography>
-            <Stack spacing={1}>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <CheckCircleIcon color="success" fontSize="small" />
-                <Typography>Copy the MPC values below into the ChatGPT or Claude connector settings.</Typography>
-              </Stack>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <CheckCircleIcon color="success" fontSize="small" />
-                <Typography>Use the hosted STFC API URL and the member's personal access token.</Typography>
-              </Stack>
-              <Stack direction="row" spacing={1} alignItems="center">
-                <CheckCircleIcon color="success" fontSize="small" />
-                <Typography>After it is connected, ask it to search battles, compare crews, and explain observed results.</Typography>
-              </Stack>
-            </Stack>
-            <Alert severity="warning">
-              Do not post tokens in public Discord channels, screenshots, streams, or ticket threads. If a token is lost,
-              create a new one and disable the old token from Admin Tokens.
-            </Alert>
-            <Box
-              component="pre"
-              sx={{
-                m: 0,
-                p: 1.5,
-                maxHeight: 260,
-                overflow: "auto",
-                bgcolor: "grey.950",
-                color: "grey.100",
-                borderRadius: 1,
-                fontSize: 13,
-                whiteSpace: "pre-wrap",
-              }}
-            >
-              {aiToolInstructions}
-            </Box>
-            <Button
-              variant="outlined"
-              startIcon={<ContentCopyIcon />}
-              onClick={() => copyText(aiToolInstructions)}
-              sx={{ alignSelf: "flex-start" }}
-            >
-              Copy MPC Values
-            </Button>
-          </Stack>
-        </Paper>
-
-        <Paper variant="outlined" sx={{ p: 2 }}>
-          <Stack spacing={1.5}>
-            <Typography variant="h6">Feedback and support</Typography>
-            <Typography color="text.secondary">
-              For problems with this website, battle-log uploads, tokens, parser results, Discord alerts, or ChatGPT/Claude
-              answers, reach out in my Discord . Include the battle ID if you have one, your player name, ship,
-              target, and what looked incorrect.
-            </Typography>
-            <Typography color="text.secondary">
-              Other STFC communities and sites are useful for game discussion and reference, but they do not support this
-              project or fix issues on this website. General STFC resources include{" "}
-              <MuiLink href="https://stfc.space" target="_blank" rel="noreferrer">
-                stfc.space
-              </MuiLink>{" "}
-              and{" "}
-              <MuiLink href="https://cdn.discordapp.com/avatars/532567827949944832/b15da5ded3fa4028b43911f4211840d9.webp?size=1280" target="_blank" rel="noreferrer">
-                talkingtrekstfc.com
-              </MuiLink>
-              .
-            </Typography>
-          </Stack>
-        </Paper>
-
-        <Alert severity="info">
-          Tokens only identify upload/API access. If someone loses a token, make a new one and disable the old one from Admin Tokens.
-        </Alert>
-      </Stack>
-    </Frame>
-  );
+        {transfer && <Alert severity="info">{transfer}</Alert>}
+        <Typography variant="body2" color="text.secondary">If a crew stays queued, check that the website and mod use the same
+          personal token, that website crews are enabled, and that the sync target is named alliance. The public server
+          is battleapi.punkndrublic.us. Other players do not need to run a local API.</Typography>
+      </Step>
+      <Paper variant="outlined" sx={{p:2}}>
+        <Stack spacing={1.5}>
+          <Typography variant="h6">Resources and support</Typography>
+          <Box sx={actions}>
+            <Link href="https://startrekfleetcommand.com/">PC client</Link>
+            <Link href="https://github.com/netniv/stfc-mod/releases">Community mod releases</Link>
+            <Link href="https://github.com/punkindrublic02/toolbox.punkndrublic.us">Project README</Link>
+            <Link component={RouterLink} to="/feedback">Feedback</Link>
+          </Box>
+          <Typography variant="body2">For optional MCP access, use <code>https://mcp.punkndrublic.us/mcp</code>.
+            Self-registered tokens have read-only MCP access. Website crew transfers use your personal website token.</Typography>
+          <Box><Button disabled={!active} onClick={()=>copy([
+            "STFC_API_BASE_URL=https://battleapi.punkndrublic.us",
+            "STFC_API_TOKEN="+active,
+            "STFC_AUTH_HEADER=Authorization: Bearer "+active,
+          ].join("\n"),"Private API settings")}>Copy private API settings</Button></Box>
+          <Typography variant="body2">Use these settings only in a trusted API client. Never paste them in chat.</Typography>
+          <Typography variant="body2">Contact support at{" "}
+            <Link href="mailto:support@punkndrublic.us">support@punkndrublic.us</Link> with your player name,
+            battle ID and transfer status. Never send your token or a screenshot of your TOML.</Typography>
+        </Stack>
+      </Paper>
+    </Stack>
+    <Snackbar open={!!notice} autoHideDuration={3500} onClose={()=>setNotice("")} message={notice}/>
+  </Frame>;
 }

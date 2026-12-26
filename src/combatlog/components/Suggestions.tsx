@@ -376,7 +376,7 @@ const QuickStats = ({ context }: { context: ShipContext }) => {
           cells: ["Damage multiplier", formatStats(context.sDamageMultiplierStd, formatNumber)],
         },
         {
-          cells: ["Iso multiplier", formatStats(context.sDamageMultiplierIso, formatNumber)],
+          cells: ["Observed ISO/std ratio", formatStats(context.sDamageMultiplierIso, formatNumber)],
         },
 
         {

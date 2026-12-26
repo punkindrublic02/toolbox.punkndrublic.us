@@ -1,0 +1,39 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>STFC · Asset catalog</title>
+<style>
+body{background:#091321;color:#e5efff;font:15px system-ui;margin:4vw}small,a,summary{color:#70ded4}h1{font-size:32px;margin:6px 0}form,nav{display:flex;gap:10px;flex-wrap:wrap;margin:22px 0;align-items:center}input,select,button,a{font:inherit;padding:10px;border:1px solid #37516c;border-radius:6px;background:#13253b;color:inherit}button{background:#74e3d9;color:#071322;cursor:pointer}input{flex:1}main{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:14px}article{background:#122034;padding:14px;border-radius:10px;overflow-wrap:anywhere}img{width:100%;height:152px;object-fit:contain;background:#08111d;margin-bottom:10px}p{font-size:13px;color:#abc0da;white-space:pre-line}summary{cursor:pointer}b{display:block;margin-top:6px}
+</style>
+<small>STFC &nbsp; / &nbsp; LOCAL UNITY CACHE</small>
+<h1>Asset catalog</h1>
+{% if status is none %}<meta http-equiv="refresh" content="5"><p>Scanning bundles… Results refresh every five seconds.</p>
+{% else %}<form method="post" action="/scan"><button>Rescan cache</button>Changes are relative to the previous scan.</form>
+{% if status %}<p>Scan interrupted. Check the terminal for details.</p>{% endif %}{% endif %}
+{{kinds.values()|sum}} objects · {% for key,n in stats.items() %} {{n}} {{key}} bundles &nbsp; {% endfor %}
+{% if issues %}<details><summary>Removed bundles and scan errors</summary>{% for i in issues %}<p>{{i.file}} · {{i.error or i.state}}</p>{% endfor %}</details>{% endif %}
+<form>
+<input name="q" placeholder="Search names, paths or bundles" value="{{q}}">
+<select name="kind">
+{% for key,label in [('images','Images'),('','All types')]+kinds.items()|list %}
+<option value="{{key}}" {{'selected' if kind==key}}>{{key ~ ' (' ~ label ~ ')' if key in kinds else label}}</option>
+{% endfor %}
+</select>
+<select name="state">{% for s in ['','new','changed','unchanged'] %}<option value="{{s}}" {{'selected' if state==s}}>{{s or 'All bundles'}}</option>{% endfor %}</select>
+<button>Search</button><a href="/">Reset</a>
+</form>
+<nav>{{count}} results · Page {{page}}
+{% for n,label in [(page-1,'Previous'),(page+1,'Next')] %}
+{% if n>0 and (n-1)*24<count %}<a href="{{url_for('home',q=q,kind=kind,state=state,page=n)}}">{{label}}</a>{% endif %}
+{% endfor %}</nav>
+<main>
+{% for r in rows %}
+<article>
+{% if r.kind in ['Sprite','Texture2D'] %}<img loading="lazy" src="/preview/{{r.id}}" alt="Preview unavailable">{% endif %}
+<small>{{r.kind}} · {{r.state}}</small><b>{{r.name or r.pid}}</b>
+<p>{{r.path or 'No internal path listed'}}</p>
+<details><summary>Bundle</summary><p>{{r.file}}
+{{r.cab}}
+ID {{r.pid}}</p></details>
+</article>
+{% else %}No matching assets. Try a different search or select All types.{% endfor %}
+</main>

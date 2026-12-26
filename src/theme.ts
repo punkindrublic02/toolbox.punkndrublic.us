@@ -2,94 +2,134 @@ import { alpha, createTheme } from "@mui/material/styles";
 
 export const stfcTheme = createTheme({
   palette: {
-    mode: "light",
+    mode: "dark",
     primary: {
-      main: "#1f6ea8",
-      dark: "#123b63",
-      light: "#6fb6e8",
-      contrastText: "#ffffff",
+      main: "#5ee7ff",
+      dark: "#0891b2",
+      light: "#b8f4ff",
+      contrastText: "#0f172a",
     },
     secondary: {
-      main: "#d6a530",
-      dark: "#9c6f14",
-      light: "#f3d27a",
-      contrastText: "#111827",
+      main: "#ffcc66",
+      dark: "#c47d13",
+      light: "#fff2a8",
+      contrastText: "#0f172a",
     },
     error: {
-      main: "#b3262d",
+      main: "#ff5a68",
+      light: "#ff9aa2",
     },
     warning: {
-      main: "#d9822b",
+      main: "#ff9f43",
     },
     info: {
-      main: "#31a8c7",
+      main: "#7dd3fc",
     },
     success: {
-      main: "#2d7d5b",
+      main: "#58f2a8",
     },
     background: {
-      default: "#eef4f8",
-      paper: "#ffffff",
+      default: "#030711",
+      paper: "#0c1222",
     },
     text: {
-      primary: "#172033",
-      secondary: "#55657a",
+      primary: "#f8fbff",
+      secondary: "#9fb4c9",
     },
-    divider: alpha("#1f6ea8", 0.16),
+    divider: "rgba(126, 231, 255, 0.18)",
   },
   shape: {
     borderRadius: 6,
   },
   typography: {
     fontFamily: [
+      "Inter",
+      "-apple-system",
+      "BlinkMacSystemFont",
+      '"Segoe UI"',
       "Roboto",
-      "Arial",
       "sans-serif",
     ].join(","),
-    h4: {
-      fontWeight: 700,
-    },
-    h5: {
-      fontWeight: 700,
-    },
-    h6: {
-      fontWeight: 700,
-    },
+    h4: { fontWeight: 900, letterSpacing: 0, textTransform: "uppercase" },
+    h5: { fontWeight: 850, letterSpacing: 0, textTransform: "uppercase" },
+    h6: { fontWeight: 800, letterSpacing: 0 },
+    subtitle2: { fontWeight: 850, textTransform: "uppercase", letterSpacing: "0.06em" },
+    button: { fontWeight: 850, letterSpacing: 0 },
   },
   components: {
+    MuiCssBaseline: {
+      styleOverrides: {
+        body: {
+          backgroundColor: "#030711",
+          backgroundImage:
+            "radial-gradient(circle at 20% 0%, rgba(94, 231, 255, 0.08), transparent 26rem), linear-gradient(180deg, rgba(255, 204, 102, 0.035), transparent 18rem)",
+          scrollbarColor: "#5ee7ff #030711",
+        },
+        "::-webkit-scrollbar": {
+          width: 10,
+          height: 10,
+        },
+        "::-webkit-scrollbar-track": {
+          background: "#030711",
+        },
+        "::-webkit-scrollbar-thumb": {
+          background: "linear-gradient(180deg, #5ee7ff, #ff9ae6)",
+          borderRadius: 0,
+          border: "2px solid #030711",
+        },
+        "::selection": {
+          backgroundColor: "rgba(255, 204, 102, 0.35)",
+        },
+      },
+    },
     MuiAppBar: {
       styleOverrides: {
         root: {
-          background: "linear-gradient(90deg, #10233f 0%, #164f78 62%, #8c6b23 100%)",
-          boxShadow: "0 2px 10px rgba(16, 35, 63, 0.28)",
+          backgroundColor: "#050812",
+          backgroundImage: "linear-gradient(90deg, #ffcc66 0 12px, #050812 12px 18px, #5ee7ff 18px 28px, #050812 28px)",
+          borderBottom: "2px solid rgba(94, 231, 255, 0.42)",
+          boxShadow: "0 10px 32px rgba(0, 0, 0, 0.55)",
         },
       },
     },
     MuiDrawer: {
       styleOverrides: {
         paper: {
-          backgroundColor: "#0f1b2f",
-          color: "#dce8f5",
-          borderRight: "1px solid rgba(111, 182, 232, 0.24)",
+          backgroundColor: "#050812",
+          color: "#f3f4f6",
+          borderRight: "2px solid rgba(94, 231, 255, 0.28)",
+          backgroundImage:
+            "linear-gradient(180deg, rgba(255, 204, 102, 0.10), transparent 8rem), linear-gradient(90deg, rgba(255, 154, 230, 0.18) 0 7px, transparent 7px)",
         },
       },
     },
     MuiListItemIcon: {
       styleOverrides: {
         root: {
-          color: "#6fb6e8",
-          minWidth: 40,
+          color: "#5ee7ff",
+          minWidth: 36,
         },
       },
     },
     MuiListItemButton: {
       styleOverrides: {
         root: {
-          borderLeft: "3px solid transparent",
-          color: "#dce8f5",
+          borderRadius: "0 999px 999px 0",
+          margin: "2px 8px",
+          color: "#aab8ca",
+          borderLeft: "6px solid transparent",
+          transition: "all 0.2s ease-in-out",
           "&:hover": {
-            backgroundColor: "rgba(111, 182, 232, 0.14)",
-            borderLeftColor: "#d6a530",
+            backgroundColor: "rgba(94, 231, 255, 0.10)",
+            color: "#5ee7ff",
+          },
+          "&.Mui-selected": {
+            backgroundColor: "rgba(94, 231, 255, 0.16)",
+            color: "#ffffff",
+            borderLeftColor: "#ffcc66",
+            "& .MuiListItemIcon-root": {
+              color: "#ffcc66",
+            },
           },
         },
       },
@@ -98,8 +138,86 @@ export const stfcTheme = createTheme({
       styleOverrides: {
         root: {
           backgroundImage: "none",
-          borderColor: alpha("#1f6ea8", 0.18),
-          boxShadow: "0 1px 0 rgba(16, 35, 63, 0.04)",
+          backgroundColor: "#0c1222",
+          border: "1px solid rgba(94, 231, 255, 0.18)",
+          boxShadow: "inset 6px 0 0 rgba(255, 204, 102, 0.72), 0 12px 28px rgba(0, 0, 0, 0.35)",
+        },
+      },
+    },
+    MuiTableHead: {
+      styleOverrides: {
+        root: {
+          backgroundColor: "#111827",
+          "& .MuiTableCell-head": {
+            color: "#5ee7ff",
+            fontWeight: 900,
+            textTransform: "uppercase",
+            fontSize: "0.75rem",
+            letterSpacing: "0.04em",
+            borderBottom: "2px solid rgba(94, 231, 255, 0.34)",
+          },
+        },
+      },
+    },
+    MuiTableCell: {
+      styleOverrides: {
+        root: {
+          borderBottom: "1px solid rgba(94, 231, 255, 0.10)",
+        },
+      },
+    },
+    MuiChip: {
+      styleOverrides: {
+        root: {
+          borderRadius: "999px",
+          fontWeight: 850,
+          fontSize: "0.75rem",
+          textTransform: "uppercase",
+        },
+      },
+    },
+    MuiButton: {
+      styleOverrides: {
+        root: {
+          borderRadius: "999px",
+          textTransform: "none",
+          fontWeight: 850,
+          boxShadow: "none",
+          "&:hover": {
+            boxShadow: "0 0 0 2px rgba(94, 231, 255, 0.22)",
+          },
+        },
+        containedPrimary: {
+          backgroundColor: "#5ee7ff",
+          color: "#06101f",
+          "&:hover": {
+            backgroundColor: "#b8f4ff",
+          },
+        },
+        containedSecondary: {
+          backgroundColor: "#ffcc66",
+          color: "#111827",
+          "&:hover": {
+            backgroundColor: "#fff2a8",
+          },
+        },
+      },
+    },
+    MuiOutlinedInput: {
+      styleOverrides: {
+        root: {
+          borderRadius: 2,
+          backgroundColor: "rgba(3, 7, 17, 0.72)",
+          "& .MuiOutlinedInput-notchedOutline": {
+            borderColor: "rgba(94, 231, 255, 0.25)",
+          },
+          "&:hover .MuiOutlinedInput-notchedOutline": {
+            borderColor: "rgba(255, 204, 102, 0.58)",
+          },
+          "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
+            borderColor: "#5ee7ff",
+            borderWidth: 2,
+          },
         },
       },
     },
@@ -107,48 +225,19 @@ export const stfcTheme = createTheme({
       styleOverrides: {
         root: {
           backgroundColor: "transparent",
-          color: alpha("#dce8f5", 0.62),
-          fontSize: 11,
-          fontWeight: 800,
-          letterSpacing: 0,
-          lineHeight: "32px",
+          color: "#ffcc66",
+          fontSize: "0.72rem",
+          fontWeight: 900,
+          letterSpacing: "0.08em",
           textTransform: "uppercase",
         },
       },
     },
-    MuiTableHead: {
+    MuiAlert: {
       styleOverrides: {
         root: {
-          backgroundColor: alpha("#1f6ea8", 0.08),
-        },
-      },
-    },
-    MuiChip: {
-      styleOverrides: {
-        root: {
-          borderRadius: 5,
-        },
-      },
-    },
-    MuiButton: {
-      styleOverrides: {
-        root: {
-          borderRadius: 5,
-          textTransform: "none",
-          fontWeight: 700,
-        },
-      },
-    },
-    MuiTextField: {
-      defaultProps: {
-        variant: "outlined",
-      },
-    },
-    MuiLink: {
-      styleOverrides: {
-        root: {
-          color: "#1f6ea8",
-          fontWeight: 700,
+          borderRadius: 2,
+          border: "1px solid rgba(94, 231, 255, 0.22)",
         },
       },
     },

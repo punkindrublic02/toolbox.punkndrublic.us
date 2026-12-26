@@ -333,8 +333,8 @@ export function lookupBuff(
 
         const buffDisplayName =
             lookupTranslation(
-                data.translations.officers,
-                forbidden_tech.loca_id,
+                data.translations.forbidden_tech,
+                buff_id,
                 "forbidden_tech_buff_name",
             ) || unknownId(buff_id);
         return {

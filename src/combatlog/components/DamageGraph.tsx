@@ -1,10 +1,25 @@
 import * as React from "react";
-import { useEffect, useState, useRef } from "react";
-import { FormControl, InputLabel, Select, MenuItem, SelectChangeEvent } from "@mui/material";
-import { CombatLogParsedData, GameData, RawCombatLog } from "../util/combatLog";
+import { useMemo, useState } from "react";
+import {
+  Box,
+  Chip,
+  FormControl,
+  InputLabel,
+  MenuItem,
+  Select,
+  SelectChangeEvent,
+  Stack,
+  Typography,
+} from "@mui/material";
+import {
+  CombatLogParsedData,
+  GameData,
+  lookupBattleLogAbility,
+  lookupTranslation,
+  RawCombatLog,
+} from "../util/combatLog";
 import { getStats } from "../util/combatLogStats";
-import { roundTo2Digits, infinityToEmpty, shortNumber } from "../util/format";
-import * as d3 from "d3";
+import { roundTo2Digits, shortNumber } from "../util/format";
 
 export interface DamageGraphProps {
   parsedData: CombatLogParsedData;
@@ -13,306 +28,630 @@ export interface DamageGraphProps {
   raw_json: boolean;
 }
 
-const percent = (x: number) => `${roundTo2Digits(100 * x)}%`;
+type BarSegment = {
+  label: string;
+  value: number;
+  color: string;
+};
 
-export const DamageGraph = ({ parsedData, input, data, raw_json }: DamageGraphProps) => {
-  const ships = parsedData.allShips;
+const colorStd = "#22d3ee";
+const colorIso = "#a78bfa";
+const colorMitigated = "#64748b";
+const colorShield = "#38bdf8";
+const colorHull = "#f97316";
+const colorHit = "#14b8a6";
+const colorCrit = "#facc15";
+const colorDirect = "#fb7185";
+const colorRepair = "#34d399";
 
-  const [currentShip, setCurrentShip] = useState(ships[0]);
+const addStateValueType = 67;
+const battleState = {
+  burning: 2,
+  hullBreach: 4,
+  morale: 8,
+};
 
-  const svgRef = useRef(null);
+const safeNumber = (value: number) => (Number.isFinite(value) && value > 0 ? value : 0);
+const safeRatio = (value: number, total: number) => (total > 0 ? safeNumber(value) / total : 0);
+const percent = (value: number, total = 1) => `${roundTo2Digits(100 * safeRatio(value, total))}%`;
+const multiplier = (value: number, base: number) =>
+  base > 0 && Number.isFinite(value / base) ? `x${roundTo2Digits(value / base)}` : "n/a";
 
-  //draws chart
-  useEffect(() => {
-    const svg = d3.select(svgRef.current);
-    const attacks = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => true,
-      (x) => 1,
-    ).sum;
-    const hits = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => !x.crit,
-      (x) => 1,
-    ).sum;
-    const crits = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => x.crit,
-      (x) => 1,
-    ).sum;
-    const hitBaseDmg = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => !x.crit,
-      (x) => (x.base_min + x.base_max) / 2,
-    ).sum;
-    const critBaseDmg = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => x.crit,
-      (x) => (x.base_min + x.base_max) / 2,
-    ).sum;
-    const hitStdDmg = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => !x.crit,
-      (x) => x.std_damage,
-    ).sum;
-    const critStdDmg = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => x.crit,
-      (x) => x.std_damage,
-    ).sum;
-    const stdDamage = hitStdDmg + critStdDmg;
-    const stdMitigated = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => true,
-      (x) => x.std_mitigated,
-    ).sum;
-    const isoDamage = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => true,
-      (x) => x.iso_damage,
-    ).sum;
-    const totalDamage = stdDamage + isoDamage;
-    const isoMitigated = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => true,
-      (x) => x.iso_mitigated,
-    ).sum;
-    const nonMitigated = stdDamage - stdMitigated + isoDamage - isoMitigated;
-    const hhpDamage = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => true,
-      (x) => x.hhp,
-    ).sum;
-    const shpDamage = getStats(
-      parsedData.stats.ships[currentShip.shipId].damageOut,
-      (x) => true,
-      (x) => x.shp,
-    ).sum;
+function statSum<T>(samples: T[], predicate: (sample: T) => boolean, selector: (sample: T) => number) {
+  return safeNumber(getStats(samples as any, predicate as any, selector as any).sum);
+}
 
-    const x0 = 100;
-    const y0 = 100;
-    const m = 20;
-    const minNodeHeight = 40;
-    const s = 800 / Math.max(stdDamage + isoDamage, 1e-6);
+function normalizeSegments(segments: BarSegment[]) {
+  const total = segments.reduce((sum, segment) => sum + safeNumber(segment.value), 0);
+  return {
+    total,
+    segments: segments.map((segment) => ({
+      ...segment,
+      value: safeNumber(segment.value),
+      pct: safeRatio(segment.value, total),
+    })),
+  };
+}
 
-    interface NodeCoords {
-      x0: number;
-      x1: number;
-      y0: number;
-      y1: number;
-    }
-    interface LinkCoords {
-      leftX: number;
-      leftY0: number;
-      leftY1: number;
-      rightX: number;
-      rightY0: number;
-      rightY1: number;
-    }
-    function nodeAt(x: number, y0: number, h: number): NodeCoords {
-      return {
-        x0: x,
-        x1: x + 100,
-        y0: y0,
-        y1: y0 + Math.max(h, minNodeHeight),
-      };
-    }
-    function linkBetween(
-      left: NodeCoords,
-      leftY0: number,
-      leftY1: number,
-      right: NodeCoords,
-      rightY0: number,
-      rightY1: number,
-    ): LinkCoords {
-      const leftH = left.y1 - left.y0;
-      const rightH = right.y1 - right.y0;
-      return {
-        leftX: left.x1,
-        leftY0: left.y0 + leftY0 * leftH,
-        leftY1: left.y0 + leftY1 * leftH,
-        rightX: right.x0,
-        rightY0: right.y0 + rightY0 * rightH,
-        rightY1: right.y0 + rightY1 * rightH,
-      };
-    }
-    function drawNode(c: NodeCoords, label1: string, label2: string) {
-      const xM = (c.x0 + c.x1) / 2;
-      const yM = (c.y0 + c.y1) / 2;
-
-      const context = d3.path();
-      context.moveTo(c.x0, c.y0);
-      context.lineTo(c.x1, c.y0);
-      context.lineTo(c.x1, c.y1);
-      context.lineTo(c.x0, c.y1);
-      context.closePath();
-
-      svg
-        .append("path")
-        .attr("fill", "#9ecae1")
-        .style("stroke", "black")
-        .attr("d", context as any);
-      svg
-        .append("text")
-        .text(label1)
-        .attr("text-anchor", "middle")
-        .attr("x", xM)
-        .attr("y", yM)
-        .attr("dy", -10);
-      svg
-        .append("text")
-        .text(label2)
-        .attr("text-anchor", "middle")
-        .attr("x", xM)
-        .attr("y", yM)
-        .attr("dy", 10);
-    }
-    function drawLink(c: LinkCoords, label: string) {
-      const context = d3.path();
-      const xM = (c.leftX + c.rightX) / 2;
-      const yM = (c.leftY0 + c.leftY1 + c.rightY0 + c.rightY1) / 4;
-      context.moveTo(c.leftX, c.leftY0);
-      context.bezierCurveTo(xM, c.leftY0, xM, c.rightY0, c.rightX, c.rightY0);
-      context.lineTo(c.rightX, c.rightY1);
-      context.bezierCurveTo(xM, c.rightY1, xM, c.leftY1, c.leftX, c.leftY1);
-      context.closePath();
-
-      svg
-        .append("path")
-        .attr("fill", "#deebf7")
-        .style("stroke", "black")
-        .attr("d", context as any);
-      svg.append("text").text(label).attr("text-anchor", "middle").attr("x", xM).attr("y", yM);
-    }
-
-    const width = 1500;
-    const height = 1200;
-    const format = d3.format(",.0f");
-
-    svg.selectAll("*").remove();
-
-    svg
-      .attr("width", width)
-      .attr("height", height)
-      .attr("viewBox", [0, 0, width, height])
-      .attr("style", "max-width: 100%; height: auto;");
-
-    const nodeHitDmg = nodeAt(400, y0, hitStdDmg * s);
-    const nodeCritDmg = nodeAt(400, nodeHitDmg.y1 + m, critStdDmg * s);
-    const nodeHitBase = nodeAt(200, (nodeHitDmg.y0 + nodeHitDmg.y1) / 2 - 100, 200);
-    const nodeCritBase = nodeAt(200, (nodeCritDmg.y0 + nodeCritDmg.y1) / 2 - 100, 200);
-    const nodeAttacks = nodeAt(0, (nodeHitBase.y1 + nodeCritBase.y0) / 2 - 100, 200);
-    const nodeStdDmg = nodeAt(600, y0, stdDamage * s);
-    const nodeIsoDmg = nodeAt(600, nodeStdDmg.y1 + 4 * m, isoDamage * s);
-    const nodeStdMit = nodeAt(1200, y0, stdMitigated * s);
-    const nodeStdNonMit = nodeAt(800, nodeStdMit.y1 + m, (stdDamage - stdMitigated) * s);
-    const nodeIsoNonMit = nodeAt(800, nodeStdNonMit.y1 + 2 * m, (isoDamage - isoMitigated) * s);
-    const nodeIsoMit = nodeAt(1200, nodeIsoNonMit.y1 + m, isoMitigated * s);
-    const nodeNonMit = nodeAt(1000, nodeStdNonMit.y0 + m / 2, nonMitigated * s);
-    const nodeShp = nodeAt(1200, nodeStdNonMit.y0, shpDamage * s);
-    const nodeHhp = nodeAt(1200, nodeShp.y1 + m, hhpDamage * s);
-
-    drawNode(nodeAttacks, `${attacks}`, `shots`);
-
-    drawLink(
-      linkBetween(nodeAttacks, 0, hits / attacks, nodeHitBase, 0, 1),
-      percent(hits / attacks),
-    );
-    drawLink(
-      linkBetween(nodeAttacks, hits / attacks, 1, nodeCritBase, 0, 1),
-      percent(crits / attacks),
-    );
-
-    drawNode(nodeHitBase, `${shortNumber(hitBaseDmg)}`, `hit base dmg`);
-    drawNode(nodeCritBase, `${shortNumber(critBaseDmg)}`, `crit base dmg`);
-
-    drawLink(
-      linkBetween(nodeHitBase, 0, 1, nodeHitDmg, 0, 1),
-      `x${(hitStdDmg / hitBaseDmg).toFixed(3)}`,
-    );
-    drawLink(
-      linkBetween(nodeCritBase, 0, 1, nodeCritDmg, 0, 1),
-      `x${(critStdDmg / critBaseDmg).toFixed(3)}`,
-    );
-
-    drawNode(nodeHitDmg, `${shortNumber(hitStdDmg)}`, `hit std dmg`);
-    drawNode(nodeCritDmg, `${shortNumber(critStdDmg)}`, `crit std dmg`);
-
-    drawLink(linkBetween(nodeHitDmg, 0, 1, nodeStdDmg, 0, hitStdDmg / stdDamage), "");
-    drawLink(linkBetween(nodeCritDmg, 0, 1, nodeStdDmg, hitStdDmg / stdDamage, 1), "");
-
-    drawNode(nodeStdDmg, `${shortNumber(stdDamage)}`, `std dmg`);
-    //drawLink(undefined, `x${(isoDamage/stdDamage).toFixed(3)}`);
-    drawNode(nodeIsoDmg, `${shortNumber(isoDamage)}`, `iso dmg`);
-
-    drawLink(
-      linkBetween(nodeStdDmg, 0, stdMitigated / stdDamage, nodeStdMit, 0, 1),
-      percent(stdMitigated / stdDamage),
-    );
-    drawLink(
-      linkBetween(nodeStdDmg, stdMitigated / stdDamage, 1, nodeStdNonMit, 0, 1),
-      percent(1 - stdMitigated / stdDamage),
-    );
-    if (isoDamage > 0)
-      drawLink(
-        linkBetween(nodeIsoDmg, 0, 1 - isoMitigated / isoDamage, nodeIsoNonMit, 0, 1),
-        percent(1 - isoMitigated / isoDamage),
-      );
-    if (isoDamage > 0)
-      drawLink(
-        linkBetween(nodeIsoDmg, 1 - isoMitigated / isoDamage, 1, nodeIsoMit, 0, 1),
-        percent(isoMitigated / isoDamage),
-      );
-
-    drawNode(nodeStdMit, `${shortNumber(stdMitigated)}`, `std mitigated`);
-    drawNode(nodeStdNonMit, `${shortNumber(stdDamage - stdMitigated)}`, `non mitigated`);
-    if (isoDamage > 0)
-      drawNode(nodeIsoNonMit, `${shortNumber(isoDamage - isoMitigated)}`, `non mitigated`);
-    if (isoDamage > 0) drawNode(nodeIsoMit, `${shortNumber(isoMitigated)}`, `iso mitigated`);
-
-    const nonMitigatedLM =
-      (stdDamage - stdMitigated) / (stdDamage - stdMitigated + isoDamage - isoMitigated);
-    drawLink(linkBetween(nodeStdNonMit, 0, 1, nodeNonMit, 0, nonMitigatedLM), "");
-    if (isoDamage > 0)
-      drawLink(linkBetween(nodeIsoNonMit, 0, 1, nodeNonMit, nonMitigatedLM, 1), "");
-
-    drawNode(nodeNonMit, `${shortNumber(nonMitigated)}`, `non mitigated`);
-
-    const nonMitigatedRM = shpDamage / nonMitigated;
-    drawLink(
-      linkBetween(nodeNonMit, 0, nonMitigatedRM, nodeShp, 0, 1),
-      percent(shpDamage / nonMitigated),
-    );
-    drawLink(
-      linkBetween(nodeNonMit, nonMitigatedRM, 1, nodeHhp, 0, 1),
-      percent(hhpDamage / nonMitigated),
-    );
-
-    drawNode(nodeShp, `${shortNumber(shpDamage)}`, `shp dmg`);
-    drawNode(nodeHhp, `${shortNumber(hhpDamage)}`, `hhp dmg`);
-  }, [currentShip]);
+function StackedBar({ segments }: { segments: BarSegment[] }) {
+  const normalized = normalizeSegments(segments);
 
   return (
-    <div>
-      <FormControl fullWidth>
+    <Box>
+      <Box
+        sx={{
+          display: "flex",
+          height: 18,
+          overflow: "hidden",
+          borderRadius: 1,
+          bgcolor: "rgba(148, 163, 184, 0.18)",
+          border: "1px solid rgba(148, 163, 184, 0.22)",
+        }}
+      >
+        {normalized.segments.map((segment) =>
+          segment.value > 0 ? (
+            <Box
+              key={segment.label}
+              title={`${segment.label}: ${shortNumber(segment.value)} (${percent(segment.value, normalized.total)})`}
+              sx={{
+                width: `${Math.max(segment.pct * 100, 1.5)}%`,
+                bgcolor: segment.color,
+                minWidth: segment.pct > 0 ? 3 : 0,
+              }}
+            />
+          ) : null,
+        )}
+      </Box>
+      <Stack direction="row" flexWrap="wrap" gap={1} mt={1}>
+        {normalized.segments.map((segment) => (
+          <Stack
+            key={segment.label}
+            direction="row"
+            spacing={0.75}
+            alignItems="center"
+            sx={{ minWidth: 132 }}
+          >
+            <Box sx={{ width: 9, height: 9, borderRadius: "50%", bgcolor: segment.color }} />
+            <Typography variant="caption" color="text.secondary">
+              {segment.label}: {shortNumber(segment.value)} ({percent(segment.value, normalized.total)})
+            </Typography>
+          </Stack>
+        ))}
+      </Stack>
+    </Box>
+  );
+}
+
+function MetricCard({
+  label,
+  value,
+  sublabel,
+}: {
+  label: string;
+  value: string;
+  sublabel?: string;
+}) {
+  return (
+    <Box
+      sx={{
+        p: 1.25,
+        borderRadius: 1,
+        bgcolor: "rgba(15, 23, 42, 0.64)",
+        border: "1px solid rgba(148, 163, 184, 0.18)",
+        minWidth: 0,
+      }}
+    >
+      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
+        {label}
+      </Typography>
+      <Typography variant="h6" sx={{ lineHeight: 1.15, fontWeight: 700 }}>
+        {value}
+      </Typography>
+      {sublabel ? (
+        <Typography variant="caption" color="text.secondary">
+          {sublabel}
+        </Typography>
+      ) : null}
+    </Box>
+  );
+}
+
+function ChartPanel({
+  title,
+  subtitle,
+  children,
+}: {
+  title: string;
+  subtitle: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Box
+      sx={{
+        p: 2,
+        borderRadius: 1,
+        bgcolor: "rgba(2, 6, 23, 0.42)",
+        border: "1px solid rgba(125, 211, 252, 0.16)",
+        minWidth: 0,
+      }}
+    >
+      <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+        {title}
+      </Typography>
+      <Typography variant="body2" color="text.secondary" mb={2}>
+        {subtitle}
+      </Typography>
+      {children}
+    </Box>
+  );
+}
+
+function effectKind(text: string) {
+  const lower = text
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\{[^}]+\}/g, " ")
+    .toLowerCase();
+  if (/\bburning\b|\bburn\b|\bon fire\b/.test(lower)) return "burning";
+  if (/\bhull breach\b|\bbreach\b|\bbreached\b/.test(lower)) return "hullBreach";
+  if (/\bmorale\b/.test(lower)) return "morale";
+  return "";
+}
+
+function findOfficerAbility(data: GameData, officerId: number, abilityId?: number): any | undefined {
+  const officer = (data.officer as any)[officerId];
+  if (!officer) return undefined;
+  if (officer.captain_ability?.id === abilityId) return officer.captain_ability;
+  if (officer.ability?.id === abilityId) return officer.ability;
+  if (officer.below_decks_ability?.id === abilityId) return officer.below_decks_ability;
+  return undefined;
+}
+
+function officerTooltipText(data: GameData, officerId: number) {
+  const officer = (data.officer as any)[officerId];
+  if (!officer) return "";
+
+  return [
+    lookupTranslation(data.translations.officer_names, officer.loca_id, "officer_name"),
+    lookupTranslation(data.translations.officers, officer.loca_id, "officer_tooltip_description"),
+    lookupTranslation(data.translations.officers, officer.loca_id, "offcier_tooltip_description_short"),
+    lookupTranslation(data.translations.officers, officer.loca_id, "officer_tooltip_description_short"),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function abilityText(data: GameData, ability: any) {
+  if (!ability) return "";
+
+  return [
+    lookupTranslation(data.translations.officer_buffs, ability.loca_id, "officer_ability_name"),
+    lookupTranslation(data.translations.officers, ability.loca_id, "officer_tooltip_description"),
+    lookupTranslation(data.translations.officers, ability.loca_id, "offcier_tooltip_description_short"),
+    lookupTranslation(data.translations.officers, ability.loca_id, "officer_tooltip_description_short"),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function abilityHasState(ability: any, state: number) {
+  if (!ability) return false;
+
+  const values = Array.isArray(ability.values) ? ability.values : [];
+  const numericValues = [
+    Number(ability.value_type),
+    ...values.flatMap((value: any) => [
+      Number(value?.value),
+      Number(value?.chance),
+      Number(value?.state),
+      Number(value?.mod_value),
+    ]),
+  ].filter(Number.isFinite);
+
+  if (Number(ability.value_type) === addStateValueType && numericValues.includes(state)) return true;
+  return numericValues.some((value) => value > 0 && value < 256 && (Math.trunc(value) & state) === state);
+}
+
+function effectKindFromAbility(data: GameData, officerId: number, abilityId: number, fallbackLabel: string) {
+  const ability = findOfficerAbility(data, officerId, abilityId);
+  const textKind = effectKind([fallbackLabel, abilityText(data, ability), officerTooltipText(data, officerId)].join(" "));
+  if (textKind) return textKind;
+  if (abilityHasState(ability, battleState.burning)) return "burning";
+  if (abilityHasState(ability, battleState.hullBreach)) return "hullBreach";
+  if (abilityHasState(ability, battleState.morale)) return "morale";
+
+  return "";
+}
+
+function selectedOfficerIds(currentShip: CombatLogParsedData["allShips"][number] | undefined) {
+  return new Set(
+    (currentShip?.officers ?? [])
+      .map((officer) => Number(officer?.id))
+      .filter((officerId) => Number.isFinite(officerId) && officerId > 0),
+  );
+}
+
+function stateHas(state: number | undefined, flag: number) {
+  return Number.isFinite(state) && !!(Number(state) & flag);
+}
+
+function uniqueLabels(labels: string[]) {
+  return [...new Set(labels.filter(Boolean))].slice(0, 4).join(" | ");
+}
+
+export const DamageGraph = ({ parsedData, data }: DamageGraphProps) => {
+  const ships = parsedData.allShips;
+  const [currentShipId, setCurrentShipId] = useState(ships[0]?.shipId ?? 0);
+  const currentShip = ships.find((ship) => ship.shipId === currentShipId) ?? ships[0];
+
+  const metrics = useMemo(() => {
+    const damageOut = parsedData.stats.ships[currentShip?.shipId ?? 0]?.damageOut ?? [];
+    const attacks = statSum(damageOut, () => true, () => 1);
+    const hits = statSum(damageOut, (sample: any) => !sample.crit, () => 1);
+    const crits = statSum(damageOut, (sample: any) => sample.crit, () => 1);
+    const hitBaseDmg = statSum(
+      damageOut,
+      (sample: any) => !sample.crit,
+      (sample: any) => (safeNumber(sample.base_min) + safeNumber(sample.base_max)) / 2,
+    );
+    const critBaseDmg = statSum(
+      damageOut,
+      (sample: any) => sample.crit,
+      (sample: any) => (safeNumber(sample.base_min) + safeNumber(sample.base_max)) / 2,
+    );
+    const hitStdDmg = statSum(damageOut, (sample: any) => !sample.crit, (sample: any) => sample.std_damage);
+    const critStdDmg = statSum(damageOut, (sample: any) => sample.crit, (sample: any) => sample.std_damage);
+    const stdDamage = hitStdDmg + critStdDmg;
+    const stdMitigated = statSum(damageOut, () => true, (sample: any) => sample.std_mitigated);
+    const isoDamage = statSum(damageOut, () => true, (sample: any) => sample.iso_damage);
+    const isoMitigated = statSum(damageOut, () => true, (sample: any) => sample.iso_mitigated);
+    const polaronDamage = statSum(damageOut, () => true, (sample: any) => sample.polaron_damage);
+    const polaronMitigated = statSum(damageOut, () => true, (sample: any) => sample.polaron_mitigated);
+    const infusionDamage = statSum(damageOut, () => true, (sample: any) => sample.infusion_damage);
+    const infusionMitigated = statSum(damageOut, () => true, (sample: any) => sample.infusion_mitigated);
+    const apexMitigated = statSum(damageOut, () => true, (sample: any) => sample.apex_mitigated);
+    const shpDamage = statSum(damageOut, () => true, (sample: any) => sample.shp);
+    const hhpDamage = statSum(damageOut, () => true, (sample: any) => sample.hhp);
+    const directHullLoss = (parsedData.stats.ships[currentShip?.shipId ?? 0]?.hhpChange ?? [])
+      .filter((sample) => sample.diff < 0)
+      .reduce((sum, sample) => sum + Math.abs(sample.diff), 0);
+    const directHullGain = (parsedData.stats.ships[currentShip?.shipId ?? 0]?.hhpChange ?? [])
+      .filter((sample) => sample.diff > 0)
+      .reduce((sum, sample) => sum + sample.diff, 0);
+    const directShieldLoss = (parsedData.stats.ships[currentShip?.shipId ?? 0]?.shpChange ?? [])
+      .filter((sample) => sample.diff < 0)
+      .reduce((sum, sample) => sum + Math.abs(sample.diff), 0);
+    const directShieldGain = (parsedData.stats.ships[currentShip?.shipId ?? 0]?.shpChange ?? [])
+      .filter((sample) => sample.diff > 0)
+      .reduce((sum, sample) => sum + sample.diff, 0);
+    const hullMelts = parsedData.battleLog.flatMap((round, roundIndex) =>
+      (round.hullMelts ?? []).map((melt) => ({ ...melt, round: roundIndex + 1 })),
+    );
+    const outgoingHullMelt = hullMelts
+      .filter((melt) => melt.ship === currentShip?.shipId)
+      .reduce((sum, melt) => sum + safeNumber(melt.damage_taken_hhp), 0);
+    const incomingHullMelt = hullMelts
+      .filter((melt) => melt.target === currentShip?.shipId)
+      .reduce((sum, melt) => sum + safeNumber(melt.damage_taken_hhp), 0);
+    const generatedHullMelt = hullMelts.filter(melt => melt.ship === currentShip?.shipId).reduce((sum, melt) => sum + safeNumber(melt.melt_hhp), 0);
+    const mitigatedHullMelt = hullMelts.filter(melt => melt.ship === currentShip?.shipId).reduce((sum, melt) => sum + safeNumber(melt.melt_mitigated_hhp), 0);
+
+    const statusCounters = {
+      burning: { count: 0, labels: [] as string[] },
+      hullBreach: { count: 0, labels: [] as string[] },
+      morale: { count: 0, labels: [] as string[] },
+    };
+    const currentOfficerIds = selectedOfficerIds(currentShip);
+    const belongsToCurrentShip = (abilityEvent: any, parentEvent: any) =>
+      abilityEvent.ship === currentShip?.shipId ||
+      parentEvent?.ship === currentShip?.shipId ||
+      currentOfficerIds.has(Number(abilityEvent.officer)) ||
+      currentOfficerIds.has(Number(abilityEvent.ability));
+
+    parsedData.battleLog.forEach((round) => {
+      round.subRounds.forEach((subRound) => {
+        subRound.events.forEach((event) => {
+          const abilityEvents =
+            event.type === "ability"
+              ? [event]
+              : event.type === "attack" &&
+                  (event.ship === currentShip?.shipId ||
+                    event.triggers?.some((trigger: any) => belongsToCurrentShip(trigger, event)))
+                ? event.triggers
+                : [];
+
+          abilityEvents.forEach((abilityEvent) => {
+            if (!belongsToCurrentShip(abilityEvent, event)) return;
+
+            const candidates = [
+              { officerId: Number(abilityEvent.officer), abilityId: Number(abilityEvent.ability) },
+              { officerId: Number(abilityEvent.ability), abilityId: Number(abilityEvent.officer) },
+            ].filter((candidate) => currentOfficerIds.has(candidate.officerId));
+
+            const candidate =
+              candidates.find((item) => findOfficerAbility(data, item.officerId, item.abilityId)) ??
+              candidates[0];
+            if (!candidate) return;
+
+            const ability =
+              lookupBattleLogAbility(candidate.abilityId, candidate.officerId, data) ??
+              lookupBattleLogAbility(candidate.officerId, candidate.abilityId, data);
+            const officer = (data.officer as any)[candidate.officerId];
+            const officerName =
+              lookupTranslation(data.translations.officer_names, officer?.loca_id, "officer_name") ??
+              String(candidate.officerId);
+            const label = `${ability?.sourceDisplayName ?? officerName}: ${
+              ability?.abilityDisplayName ?? candidate.abilityId
+            }`;
+            const kind = effectKindFromAbility(data, candidate.officerId, candidate.abilityId, label);
+            if (!kind) return;
+            statusCounters[kind as keyof typeof statusCounters].count += 1;
+            statusCounters[kind as keyof typeof statusCounters].labels.push(label);
+          });
+        });
+      });
+    });
+
+    const selectedState = Number(currentShip?.fleetInfo?.state);
+    if (statusCounters.burning.count === 0 && stateHas(selectedState, battleState.burning)) {
+      statusCounters.burning.count = 1;
+      statusCounters.burning.labels.push("Selected ship state flag: Burning");
+    }
+    if (statusCounters.hullBreach.count === 0 && stateHas(selectedState, battleState.hullBreach)) {
+      statusCounters.hullBreach.count = 1;
+      statusCounters.hullBreach.labels.push("Selected ship state flag: Hull breach");
+    }
+    if (statusCounters.morale.count === 0 && stateHas(selectedState, battleState.morale)) {
+      statusCounters.morale.count = 1;
+      statusCounters.morale.labels.push("Selected ship state flag: Morale");
+    }
+
+    const maxHull =
+      safeNumber(currentShip?.fleetInfo.ship_hps?.[currentShip.infoId]) ||
+      safeNumber(currentShip?.fleetData.max_ship_hps?.[currentShip.infoIndex]);
+    const estimatedBurnPerTick = maxHull * 0.01;
+    const likelyBurnTicks =
+      statusCounters.burning.count > 0 ? Math.max(0, parsedData.battleLog.length - 1) : 0;
+    const estimatedBurnDamage = estimatedBurnPerTick * likelyBurnTicks;
+    const totalDamage = stdDamage + isoDamage + polaronDamage + infusionDamage + generatedHullMelt;
+    const totalMitigated = Math.min(totalDamage, stdMitigated + isoMitigated + apexMitigated + polaronMitigated + infusionMitigated + mitigatedHullMelt);
+    const totalApplied = shpDamage + hhpDamage + outgoingHullMelt;
+
+    return {
+      attacks,
+      hits,
+      crits,
+      hitBaseDmg,
+      critBaseDmg,
+      hitStdDmg,
+      critStdDmg,
+      stdDamage,
+      stdMitigated,
+      isoDamage,
+      isoMitigated,
+      polaronDamage,
+      polaronMitigated,
+      infusionDamage,
+      infusionMitigated,
+      shpDamage,
+      hhpDamage,
+      directHullLoss,
+      directHullGain,
+      directShieldLoss,
+      directShieldGain,
+      outgoingHullMelt,
+      generatedHullMelt,
+      incomingHullMelt,
+      statusCounters,
+      estimatedBurnPerTick,
+      likelyBurnTicks,
+      estimatedBurnDamage,
+      totalDamage,
+      totalMitigated,
+      totalApplied,
+    };
+  }, [parsedData, currentShip?.shipId]);
+
+  if (!currentShip) {
+    return (
+      <Box sx={{ p: 2 }}>
+        <Typography color="text.secondary">No ship damage data was parsed for this battle.</Typography>
+      </Box>
+    );
+  }
+
+  return (
+    <Box sx={{ display: "grid", gap: 2 }}>
+      <FormControl fullWidth size="small">
         <InputLabel id="damage-graph-ship-label">Ship</InputLabel>
         <Select
           labelId="damage-graph-ship-label"
           id="damage-graph-ship-select"
-          value={"" + currentShip.shipId}
-          label={currentShip.displayName}
-          onChange={(event: SelectChangeEvent) =>
-            setCurrentShip(ships.find((s) => "" + s.shipId === event.target.value)!)
-          }
+          value={`${currentShip.shipId}`}
+          label="Ship"
+          onChange={(event: SelectChangeEvent) => setCurrentShipId(Number(event.target.value))}
         >
           {ships.map((ship) => (
-            <MenuItem value={"" + ship.shipId} key={ship.shipId}>
+            <MenuItem value={`${ship.shipId}`} key={ship.shipId}>
               {ship.displayName}
             </MenuItem>
           ))}
         </Select>
       </FormControl>
-      <svg ref={svgRef}></svg>
-    </div>
+
+      <Box
+        sx={{
+          display: "grid",
+          gridTemplateColumns: { xs: "1fr", md: "repeat(4, minmax(0, 1fr))" },
+          gap: 1,
+        }}
+      >
+        <MetricCard
+          label="Shots"
+          value={`${metrics.attacks}`}
+          sublabel={`${metrics.hits} hits / ${metrics.crits} crits`}
+        />
+        <MetricCard
+          label="Crit Rate"
+          value={percent(metrics.crits, metrics.attacks)}
+          sublabel="all parsed outgoing attacks"
+        />
+        <MetricCard
+          label="Total Damage"
+          value={shortNumber(metrics.totalDamage)}
+          sublabel={`Applied ${shortNumber(metrics.totalApplied)}`}
+        />
+        <MetricCard
+          label="Observed Iso Ratio"
+          value={multiplier(metrics.isoDamage, metrics.stdDamage)}
+          sublabel="iso damage vs standard damage"
+        />
+      </Box>
+
+      <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", lg: "1fr 1fr" }, gap: 2 }}>
+        <ChartPanel
+          title="Damage Mix"
+          subtitle="What this ship generated before mitigation."
+        >
+          <Stack spacing={2}>
+            <Stack direction="row" flexWrap="wrap" gap={1}>
+              <Chip size="small" label={`Hit mult ${multiplier(metrics.hitStdDmg, metrics.hitBaseDmg)}`} />
+              <Chip size="small" label={`Crit mult ${multiplier(metrics.critStdDmg, metrics.critBaseDmg)}`} />
+            </Stack>
+            <StackedBar
+              segments={[
+                { label: "Standard", value: metrics.stdDamage, color: colorStd },
+                { label: "Isolytic", value: metrics.isoDamage, color: colorIso },
+                { label: "Polaron", value: metrics.polaronDamage, color: "#f472b6" },
+                { label: "Infusion", value: metrics.infusionDamage, color: "#34d399" },
+                  { label: "Hull melt", value: metrics.generatedHullMelt, color: "#f43f5e" },
+              ]}
+            />
+            <StackedBar
+              segments={[
+                { label: "Hit std", value: metrics.hitStdDmg, color: colorHit },
+                { label: "Crit std", value: metrics.critStdDmg, color: colorCrit },
+              ]}
+            />
+          </Stack>
+        </ChartPanel>
+
+        <ChartPanel
+          title="Mitigation And Result"
+          subtitle="How much damage was stopped and where the rest landed."
+        >
+          <Stack spacing={2}>
+            <StackedBar
+              segments={[
+                { label: "Mitigated", value: metrics.totalMitigated, color: colorMitigated },
+                { label: "Applied", value: metrics.totalApplied, color: "#e2e8f0" },
+              ]}
+            />
+            <StackedBar
+              segments={[
+                { label: "Shield", value: metrics.shpDamage, color: colorShield },
+                { label: "Hull", value: metrics.hhpDamage + metrics.outgoingHullMelt, color: colorHull },
+              ]}
+            />
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+                gap: 1,
+              }}
+            >
+              <MetricCard
+                label="Std Mitigation"
+                value={percent(metrics.stdMitigated, metrics.stdDamage)}
+                sublabel={shortNumber(metrics.stdMitigated)}
+              />
+              <MetricCard
+                label="Iso Mitigation"
+                value={percent(metrics.isoMitigated, metrics.isoDamage)}
+                sublabel={shortNumber(metrics.isoMitigated)}
+              />
+              <MetricCard
+                label="Polaron Mitigation"
+                value={percent(metrics.polaronMitigated, metrics.polaronDamage)}
+                sublabel={shortNumber(metrics.polaronMitigated)}
+              />
+              <MetricCard
+                label="Infusion Mitigation"
+                value={percent(metrics.infusionMitigated, metrics.infusionDamage)}
+                sublabel={shortNumber(metrics.infusionMitigated)}
+              />
+            </Box>
+          </Stack>
+        </ChartPanel>
+      </Box>
+
+      <ChartPanel
+        title="Status Effects"
+        subtitle="Burning, hull breach, and morale matter more as rounds increase; measured damage is separated from rule-based estimates."
+      >
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(3, minmax(0, 1fr))" }, gap: 1 }}>
+          <MetricCard
+            label="Burning"
+            value={`${metrics.statusCounters.burning.count} seen`}
+            sublabel={
+              metrics.statusCounters.burning.count
+                ? `${shortNumber(metrics.estimatedBurnPerTick)} per tick estimate`
+                : "No burn evidence on selected ship"
+            }
+          />
+          <MetricCard
+            label="Hull Breach"
+            value={`${metrics.statusCounters.hullBreach.count} seen`}
+            sublabel={`${metrics.crits} outgoing crit opportunities`}
+          />
+          <MetricCard
+            label="Morale"
+            value={`${metrics.statusCounters.morale.count} seen`}
+            sublabel={`${metrics.attacks} outgoing attack opportunities`}
+          />
+        </Box>
+
+        <Box sx={{ mt: 2 }}>
+          <StackedBar
+            segments={[
+              { label: "Weapon hull", value: metrics.hhpDamage, color: colorHull },
+              { label: "Direct hull loss", value: metrics.directHullLoss, color: colorDirect },
+              { label: "Hull melt out", value: metrics.outgoingHullMelt, color: "#f43f5e" },
+              { label: "Rule burn estimate", value: metrics.estimatedBurnDamage, color: "#fb923c" },
+            ]}
+          />
+        </Box>
+
+        <Box sx={{ mt: 2, display: "grid", gridTemplateColumns: { xs: "1fr", md: "repeat(2, minmax(0, 1fr))" }, gap: 1 }}>
+          <MetricCard
+            label="Direct HP Movement"
+            value={`${shortNumber(metrics.directHullLoss + metrics.directShieldLoss)} loss`}
+            sublabel={`${shortNumber(metrics.directHullGain + metrics.directShieldGain)} restored outside attack rows`}
+          />
+          <MetricCard
+            label="Hull Melt Events"
+            value={`${shortNumber(metrics.outgoingHullMelt)} out`}
+            sublabel={`${shortNumber(metrics.incomingHullMelt)} into selected ship`}
+          />
+        </Box>
+
+        <Stack spacing={0.75} mt={2}>
+          {metrics.statusCounters.burning.labels.length ? (
+            <Typography variant="caption" color="text.secondary">
+              Burning evidence: {uniqueLabels(metrics.statusCounters.burning.labels)}
+            </Typography>
+          ) : null}
+          {metrics.statusCounters.hullBreach.labels.length ? (
+            <Typography variant="caption" color="text.secondary">
+              Hull breach evidence: {uniqueLabels(metrics.statusCounters.hullBreach.labels)}
+            </Typography>
+          ) : null}
+          {metrics.statusCounters.morale.labels.length ? (
+            <Typography variant="caption" color="text.secondary">
+              Morale evidence: {uniqueLabels(metrics.statusCounters.morale.labels)}
+            </Typography>
+          ) : null}
+        </Stack>
+      </ChartPanel>
+    </Box>
   );
 };

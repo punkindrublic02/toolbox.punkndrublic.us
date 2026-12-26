@@ -7,7 +7,7 @@ ship components resolve correctly in battle logs.
 
 Usage:
     python import_all_json.py
-    python import_all_json.py --path D:/STFC/game-data/all.json
+    python import_all_json.py --path game-data/all.json
     python import_all_json.py --path /path/to/all.json --db /path/to/combatlogs.db
 """
 
@@ -27,7 +27,7 @@ _HERE = Path(__file__).resolve().parent
 DEFAULT_JSON_CANDIDATES = [
     _HERE.parent.parent / "game-data" / "all.json",
     _HERE.parent / "game-data" / "all.json",
-    Path(r"D:\STFC_MPC_BATTLELOG\game-data\all.json"),
+    Path(r"game-data\all.json"),
 ]
 
 
@@ -268,7 +268,7 @@ def main():
             from config import settings
             db_path = settings.db_path
         except Exception:
-            db_path = r"C:\Database\combatlogs.db"
+            db_path = r"data/combatlogs.db"
 
     print(f"📂 {json_path}  ({json_path.stat().st_size // 1_048_576} MB)")
     print(f"💾 {db_path}")

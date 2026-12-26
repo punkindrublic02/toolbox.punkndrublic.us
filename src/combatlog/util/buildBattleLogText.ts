@@ -1,5 +1,6 @@
 import { CombatLogParsedData } from "./combatLog";
 import { GameData } from "./gameData";
+import { attackDamage } from "./attackDamage";
 
 type AnyParsedData = any;
 type AnyGameData = any;
@@ -52,6 +53,12 @@ export function buildBattleLogText(
         "Crit",
         "Remaining SHP",
         "Remaining HHP",
+        "Polaron damage",
+        "Polaron damage mitigated",
+        "Infusion damage",
+        "Infusion damage mitigated",
+        "Hull melt generated",
+        "Hull melt mitigated",
     ];
 
     
@@ -59,13 +66,16 @@ export function buildBattleLogText(
     const rows: string[][] = [];
 
     const battleLog = (parsedData as any).battleLog ?? [];
-    const normalizedRows = rows.map((row) => {
-        const fixed = [...row];
-        while (fixed.length < columns.length) fixed.push("");
-        return fixed.slice(0, columns.length);
-    });
 
     battleLog.forEach((round: any, roundIndex: number) => {
+        (round.hullMelts ?? []).forEach((melt: any, index: number) => {
+            const cells = Array(columns.length).fill("");
+            cells[0] = text(roundIndex + 1); cells[1] = "0"; cells[2] = text(index + 1);
+            cells[3] = getShipName(parsedData, melt.ship); cells[4] = "HULL MELT";
+            cells[5] = getShipName(parsedData, melt.target); cells[14] = text(melt.damage_taken_hhp);
+            cells[17] = text(melt.remaining_hull); cells[22] = text(melt.melt_hhp); cells[23] = text(melt.melt_mitigated_hhp);
+            rows.push(cells);
+        });
         const subRounds = round?.subRounds ?? [];
 
         subRounds.forEach((subRound: any, subRoundIndex: number) => {
@@ -123,6 +133,7 @@ export function buildBattleLogText(
                 }
 
                 if (event?.type === "attack") {
+                    const channels = attackDamage(event);
                     rows.push([
                         ...base,
                         getShipName(parsedData, event.sourceShip ?? event.attacker ?? event.ship),
@@ -130,16 +141,20 @@ export function buildBattleLogText(
                         getShipName(parsedData, event.targetShip ?? event.target),
                         text(event.weaponName ?? event.weapon ?? ""),
                         text(event.damageTypeName ?? event.damageType ?? ""),
-                        text(event.stdDamage ?? event.standardDamage ?? event.damage_std ?? ""),
+                        text(channels.standard),
                         text(event.stdDamageMitigated ?? event.damageStdMitigated ?? event.damage_std_mitigated ?? ""),
-                        text(event.isoDamage ?? event.damageIso ?? event.damage_iso ?? ""),
+                        text(channels.iso),
                         text(event.isoDamageMitigated ?? event.damageIsoMitigated ?? event.damage_iso_mitigated ?? ""),
                         text(event.apexDamageMitigated ?? event.damageApexMitigated ?? event.damage_apex_mitigated ?? ""),
-                        text(event.damageToShp ?? event.damageSHP ?? event.damage_shp ?? ""),
-                        text(event.damageToHhp ?? event.damageHHP ?? event.damage_hhp ?? ""),
+                        text(event.damage_taken_shield ?? event.damageToShp ?? event.damageSHP ?? event.damage_shp ?? ""),
+                        text(event.damage_taken_hull ?? event.damageToHhp ?? event.damageHHP ?? event.damage_hhp ?? ""),
                         text(event.crit ?? event.isCrit ?? ""),
-                        text(event.remainingShp ?? event.remainingSHP ?? event.remaining_shp ?? ""),
-                        text(event.remainingHhp ?? event.remainingHHP ?? event.remaining_hhp ?? ""),
+                        text(event.remaining_shield ?? event.remainingShp ?? event.remainingSHP ?? event.remaining_shp ?? ""),
+                        text(event.remaining_hull ?? event.remainingHhp ?? event.remainingHHP ?? event.remaining_hhp ?? ""),
+                        text(channels.polaron),
+                        text(channels.polaronMitigated),
+                        text(channels.infusion),
+                        text(channels.infusionMitigated),
                     ]);
                     return;
                 }
@@ -167,5 +182,5 @@ export function buildBattleLogText(
         });
     });
 
-    return [columns.join("\t"), ...rows.map((row) => row.join("\t"))].join("\n");
+    return [columns.join("\t"), ...rows.map((row) => [...row, ...Array(Math.max(0, columns.length - row.length)).fill("")].join("\t"))].join("\n");
 }

@@ -13,13 +13,26 @@
     "serve:web": "node scripts/serve-web.mjs",
     "watch": "webpack --watch",
     "build": "webpack",
+    "test:combatlog": "node --import tsx scripts/test-polaron-parser.cjs",
     "pretty": "prettier -w src",
     "update:game-data": "node tools/update-game-data.mjs",
     "sync:entities": "node tools/sync-entities-db.mjs",
+    "assets:models": "node --import tsx tools/build-replay-models.mts",
     "assets:audit": "node tools/import-stfc-assets.mjs --audit",
+    "assets:manager": "python tools/asset_manager.py",
+    "assets:scan": "python tools/asset_manager.py --scan",
     "assets:import": "node tools/import-stfc-assets.mjs",
     "import:vger-workbook": "python tools/import-vger-workbook.py",
     "sync:mechanics": "node tools/sync-mechanics-knowledge.mjs",
+    "local-ai:setup": "powershell -ExecutionPolicy Bypass -File scripts/setup-openvino-genai-npu.ps1",
+    "local-ai:start": "powershell -ExecutionPolicy Bypass -File scripts/start-local-ai.ps1",
+    "local-ai:dataset": "node tools/build-local-ai-training-data.mjs",
+    "local-ai:dataset:small": "node tools/build-local-ai-training-data.mjs --limit 500",
+    "local-ai:dataset:with-views": "node tools/build-local-ai-training-data.mjs --includeViews true",
+    "local-ai:train:setup": "python -m venv local-ai/.train-venv && local-ai\\.train-venv\\Scripts\\python.exe -m pip install --upgrade pip && local-ai\\.train-venv\\Scripts\\python.exe -m pip install -r local-ai/requirements-training.txt",
+    "local-ai:train": "local-ai\\.train-venv\\Scripts\\python.exe local-ai/train_stfc_lora.py",
+    "local-ai:train:smoke": "local-ai\\.train-venv\\Scripts\\python.exe local-ai/train_stfc_lora.py --max-steps 10 --max-length 1024",
+    "local-ai:export:tuned": "local-ai\\.venv\\Scripts\\python.exe local-ai/export_tuned_openvino.py",
     "backfill:hostile-matches": "node tools/backfill-hostile-matches.mjs",
     "db:backup": "node tools/maintain-db.mjs --backup-only",
     "db:prune": "node tools/maintain-db.mjs --prune-only",
@@ -33,12 +46,17 @@
     "dev:mcp": "cd mcp-server && npm run dev"
   },
   "dependencies": {
+    "@capacitor/android": "^8.5.0",
+    "@capacitor/cli": "^8.4.2",
+    "@capacitor/core": "^8.5.0",
+    "@capacitor/ios": "^8.5.0",
     "@emotion/react": "^11.14.0",
     "@emotion/styled": "^11.14.1",
     "@fontsource/roboto": "^5.2.8",
     "@mui/icons-material": "^7.3.4",
     "@mui/material": "^7.3.4",
     "@tanstack/react-query": "^5.90.5",
+    "@types/three": "^0.180.0",
     "d3": "^7.9.0",
     "moment": "^2.30.1",
     "node-fetch": "^3.3.2",
@@ -50,7 +68,8 @@
     "react-simple-code-editor": "^0.14.1",
     "react-use-form-state": "^0.13.2",
     "react-virtualized-auto-sizer": "^1.0.26",
-    "recharts": "^3.3.0"
+    "recharts": "^3.3.0",
+    "three": "^0.180.0"
   },
   "devDependencies": {
     "@types/d3": "^7.4.3",
@@ -69,7 +88,7 @@
     "typescript": "^6.0.2",
     "webpack": "^5.102.1",
     "webpack-cli": "^6.0.1",
-    "webpack-dev-server": "^6.0.0"
+    "webpack-dev-server": "^6.1.0"
   },
   "overrides": {
     "react-use-form-state": {
@@ -79,6 +98,6 @@
   },
   "allowScripts": {
     "better-sqlite3@11.10.0": true,
-    "esbuild@0.27.7": true
+    "esbuild@0.27.2": true
   }
 }

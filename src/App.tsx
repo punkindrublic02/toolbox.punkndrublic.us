@@ -1,3 +1,4 @@
+import { Home } from "./pages/Home";
 import * as React from "react";
 import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -29,6 +30,9 @@ import { VgerExcelsiorGuide } from "./pages/VgerExcelsiorGuide";
 import { BattleCompare } from "./pages/BattleCompare";
 import { ParserDiagnostics } from "./pages/ParserDiagnostics";
 import { StfcAiAssist } from "./pages/StfcAiAssist";
+import { Feedback } from "./pages/Feedback";
+import { AdminFeedback } from "./pages/AdminFeedback";
+import { Haven } from "./pages/Haven";
 
 const queryClient = new QueryClient();
 
@@ -37,7 +41,7 @@ export function App() {
         <QueryClientProvider client={queryClient}>
             <BrowserRouter>
                 <Routes>
-                    <Route path="/" element={<AllianceStart />} />
+                    <Route path="/" element={<Home />} />
                     <Route path="/player-start" element={<AllianceStart />} />
                     <Route path="/alliance-start" element={<AllianceStart />} />
                     <Route path="/my-battles" element={<MyBattles />} />
@@ -53,7 +57,9 @@ export function App() {
                     <Route path="/officer-setups" element={<OfficerSetups />} />
 
                     <Route path="/about" element={<About />} />
+                    <Route path="/feedback" element={<Feedback />} />
                     <Route path="/admin/tokens" element={<AdminTokens />} />
+                    <Route path="/admin/feedback" element={<AdminFeedback />} />
                     <Route path="/simulator" element={<Simulator />} />
                     <Route path="/origin-sector" element={<OriginSector />} />
                     <Route path="/leslie" element={<Leslie />} />
@@ -69,6 +75,7 @@ export function App() {
                     <Route path="/run-insights" element={<RunInsights />} />
                     <Route path="/battle-stats" element={<BattleStats />} />
                     <Route path="/territory" element={<TerritoryRefresh />} />
+                    <Route path="/haven" element={<Haven />} />
                     <Route path="/tc-map" element={<TerritoryRefresh />} />
                     <Route path="/alliance-tournaments" element={<AllianceTournaments />} />
                     <Route path="/vger-excelsior" element={<VgerExcelsiorGuide />} />

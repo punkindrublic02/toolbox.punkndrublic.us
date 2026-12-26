@@ -1,5 +1,6 @@
 import sqlite3
 import os
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from config import settings
@@ -8,6 +9,7 @@ DB_PATH = settings.db_path
 JOURNAL_MODE = os.environ.get("STFC_SQLITE_JOURNAL_MODE", "WAL")
 CACHE_KB = max(16000, int(os.environ.get("STFC_SQLITE_CACHE_KB", "131072")))
 MMAP_BYTES = max(0, int(os.environ.get("STFC_SQLITE_MMAP_BYTES", "268435456")))
+_DB_SLOTS = threading.BoundedSemaphore(1)
 
 @contextmanager
 def connect(read_only: bool = False):
@@ -15,16 +17,15 @@ def connect(read_only: bool = False):
     Simple SQLite connection manager.
     No automatic parsing, no extra logic—just a data pipe.
     """
-    path = Path(DB_PATH)
-    # Ensure the directory exists if we aren't in read-only mode
-    if not read_only:
-        path.parent.mkdir(parents=True, exist_ok=True)
-    
-    # Use URI for better handling of read-only and concurrent access
-    uri = f"file:{path}?mode={'ro' if read_only else 'rwc'}"
-    conn = sqlite3.connect(uri, uri=True, timeout=30.0)
-    
+    if not _DB_SLOTS.acquire(timeout=2.0):
+        raise TimeoutError("Database reader is busy; retry shortly")
+    conn = None
     try:
+        path = Path(DB_PATH)
+        if not read_only:
+            path.parent.mkdir(parents=True, exist_ok=True)
+        uri = f"file:{path}?mode={'ro' if read_only else 'rwc'}"
+        conn = sqlite3.connect(uri, uri=True, timeout=2.0)
         conn.row_factory = sqlite3.Row  # Access columns by name: row['raw_json']
         if not read_only:
             conn.execute(f"PRAGMA journal_mode = {JOURNAL_MODE};")
@@ -36,7 +37,9 @@ def connect(read_only: bool = False):
         if not read_only:
             conn.commit()
     finally:
-        conn.close()
+        if conn is not None:
+            conn.close()
+        _DB_SLOTS.release()
 
 def create_tables(conn):
     # Primary event storage — raw payloads exactly as the game sent them.

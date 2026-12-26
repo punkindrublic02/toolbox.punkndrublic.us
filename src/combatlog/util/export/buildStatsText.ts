@@ -71,16 +71,24 @@ export function buildStatsText(parsedData: any, _gameData?: any): string {
     const damageToShp = sumEvents(
         parsedData,
         (event) => event?.type === "attack",
-        (event) => num(event?.damageToShp ?? event?.damageSHP ?? event?.damage_shp)
+        (event) => num(event?.damage_taken_shield ?? event?.damageToShp ?? event?.damageSHP ?? event?.damage_shp)
     );
 
     const damageToHhp = sumEvents(
         parsedData,
         (event) => event?.type === "attack",
-        (event) => num(event?.damageToHhp ?? event?.damageHHP ?? event?.damage_hhp)
+        (event) => num(event?.damage_taken_hull ?? event?.damageToHhp ?? event?.damageHHP ?? event?.damage_hhp)
     );
 
-    const totalKnownDamage = damageToShp + damageToHhp + stdMitigated + isoMitigated + apexMitigated;
+    const polaronDamage = sumEvents(parsedData, (event) => event?.type === "attack", (event) => num(event.damage_polaron));
+    const polaronMitigated = sumEvents(parsedData, (event) => event?.type === "attack", (event) => num(event.damage_polaron_mitigated));
+    const infusionDamage = sumEvents(parsedData, (event) => event?.type === "attack", (event) => num(event.damage_infusion));
+    const infusionMitigated = sumEvents(parsedData, (event) => event?.type === "attack", (event) => num(event.damage_infusion_mitigated));
+    const melts = battleLog.flatMap((round: any) => round.hullMelts ?? []);
+    const meltGenerated = melts.reduce((sum: number, x: any) => sum + num(x.melt_hhp), 0);
+    const meltMitigated = melts.reduce((sum: number, x: any) => sum + num(x.melt_mitigated_hhp), 0);
+    const meltLanded = melts.reduce((sum: number, x: any) => sum + num(x.damage_taken_hhp), 0);
+    const totalKnownDamage = damageToShp + damageToHhp + stdMitigated + isoMitigated + apexMitigated + polaronMitigated + infusionMitigated + meltGenerated;
 
     const lines: string[] = [];
 
@@ -93,8 +101,16 @@ export function buildStatsText(parsedData: any, _gameData?: any): string {
     lines.push(`Std damage mitigated\t${text(stdMitigated)}`);
     lines.push(`Iso damage mitigated\t${text(isoMitigated)}`);
     lines.push(`Apex damage mitigated\t${text(apexMitigated)}`);
+    lines.push(`Polaron damage\t${text(polaronDamage)}`);
+    lines.push(`Polaron damage mitigated\t${text(polaronMitigated)}`);
+    lines.push(`Infusion damage\t${text(infusionDamage)}`);
+    lines.push(`Infusion damage mitigated\t${text(infusionMitigated)}`);
     lines.push(`Damage to SHP\t${text(damageToShp)}`);
-    lines.push(`Damage to HHP\t${text(damageToHhp)}`);
+    lines.push(`Hull melt events\t${text(melts.length)}`);
+    lines.push(`Hull melt generated\t${text(meltGenerated)}`);
+    lines.push(`Hull melt mitigated\t${text(meltMitigated)}`);
+    lines.push(`Hull melt damage to HHP\t${text(meltLanded)}`);
+    lines.push(`Damage to HHP\t${text(damageToHhp + meltLanded)}`);
     lines.push(`Total known damage/mitigation\t${text(totalKnownDamage)}`);
     lines.push(`Apex share of known total\t${totalKnownDamage ? pct((apexMitigated / totalKnownDamage) * 100) : ""}`);
 

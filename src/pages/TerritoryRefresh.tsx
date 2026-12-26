@@ -54,11 +54,24 @@ type TerritoryReminder = {
     note: string | null;
     discord_destination_id: number | null;
     discord_channel_label: string | null;
+    discord_guild_id: string | null;
+    discord_channel_id: string | null;
+    discord_delivery_mode: "STFC-Tool-Bot" | "webhook" | "both" | string;
+    has_discord_webhook: number | boolean;
     status: string;
     posted_discord_at: string | null;
     last_error: string | null;
     created_at: string;
     updated_at: string;
+};
+
+type DiscordBinding = {
+    guild_id: string;
+    channel_id: string;
+    created_by_discord_user_id: string | null;
+    enabled: number | boolean;
+    created_at: string | null;
+    updated_at: string | null;
 };
 
 type TerritorySlot = {
@@ -238,6 +251,9 @@ export function TerritoryRefresh() {
     const [territoryType, setTerritoryType] = React.useState("Mining");
     const [startsAt, setStartsAt] = React.useState("");
     const [note, setNote] = React.useState("");
+    const [discordDeliveryMode, setDiscordDeliveryMode] = React.useState<"STFC-Tool-Bot" | "webhook" | "both">("STFC-Tool-Bot");
+    const [selectedDiscordBinding, setSelectedDiscordBinding] = React.useState("");
+    const [discordWebhookUrl, setDiscordWebhookUrl] = React.useState("");
     const [reminderOffsets, setReminderOffsets] = React.useState<number[]>([
         1440, 60, 15, 0,
     ]);
@@ -337,6 +353,40 @@ export function TerritoryRefresh() {
         refetchInterval: 60000,
     });
 
+    const discordBindings = useQuery({
+        queryKey: ["discord-bindings", trimmedAccessToken],
+        queryFn: async () => {
+            const response = await fetch(`${LOCAL_SYNC_BASE_URL}/discord/bindings`, {
+                headers: authHeaders(trimmedAccessToken),
+            });
+            if (!response.ok) {
+                throw new Error(`Could not load Discord bindings: ${response.status}`);
+            }
+            return (await response.json()) as {
+                count: number;
+                bindings: DiscordBinding[];
+            };
+        },
+        enabled: !!trimmedAccessToken,
+        refetchInterval: 60000,
+    });
+
+    const activeDiscordBindings = discordBindings.data?.bindings ?? [];
+    React.useEffect(() => {
+        if (!selectedDiscordBinding && activeDiscordBindings.length > 0) {
+            const latest = activeDiscordBindings[0];
+            setSelectedDiscordBinding(`${latest.guild_id}:${latest.channel_id}`);
+        }
+    }, [activeDiscordBindings, selectedDiscordBinding]);
+
+    const selectedDiscordBindingParts = React.useMemo(() => {
+        const [guildId, channelId] = selectedDiscordBinding.split(":");
+        return {
+            guildId: guildId || null,
+            channelId: channelId || null,
+        };
+    }, [selectedDiscordBinding]);
+
     const territorySlots = useQuery({
         queryKey: ["territory-slots", trimmedAccessToken, slotSearch],
         queryFn: async () => {
@@ -407,7 +457,21 @@ export function TerritoryRefresh() {
                         starts_at: startDate.toISOString(),
                         local_time_label: startDate.toLocaleString(),
                         reminder_offsets: reminderOffsets,
-                        discord_channel_label: "SwatBot bound channel",
+                        discord_channel_label:
+                            discordDeliveryMode === "webhook"
+                                ? "Private Discord webhook"
+                                : discordDeliveryMode === "both"
+                                    ? "STFC-Tool-Bot + private webhook"
+                                    : selectedDiscordBindingParts.channelId
+                                        ? `Discord channel ${selectedDiscordBindingParts.channelId}`
+                                        : "STFC-Tool-Bot bound channel",
+                        discord_guild_id: selectedDiscordBindingParts.guildId,
+                        discord_channel_id: selectedDiscordBindingParts.channelId,
+                        discord_delivery_mode: discordDeliveryMode,
+                        discord_webhook_url:
+                            discordDeliveryMode === "STFC-Tool-Bot"
+                                ? null
+                                : discordWebhookUrl.trim() || null,
                         note: note.trim() || null,
                     }),
                 },
@@ -418,7 +482,7 @@ export function TerritoryRefresh() {
                     result?.error ?? `Could not save reminder: ${response.status}`,
                 );
 
-            setReminderMessage("TC reminder saved. SwatBot will post it when one of the selected alert windows is due.");
+            setReminderMessage("TC reminder saved. It repeats weekly and will post when one of the selected alert windows is due.");
             setSystemName("");
             setTerritoryName("");
             setNote("");
@@ -434,6 +498,9 @@ export function TerritoryRefresh() {
         note,
         reminderOffsets,
         reminders,
+        selectedDiscordBindingParts,
+        discordDeliveryMode,
+        discordWebhookUrl,
         startsAt,
         systemName,
         territoryName,
@@ -481,7 +548,21 @@ export function TerritoryRefresh() {
                             starts_at: startDate.toISOString(),
                             local_time_label: startDate.toLocaleString(),
                             reminder_offsets: reminderOffsets,
-                            discord_channel_label: "SwatBot bound channel",
+                            discord_channel_label:
+                                discordDeliveryMode === "webhook"
+                                    ? "Private Discord webhook"
+                                    : discordDeliveryMode === "both"
+                                        ? "STFC-Tool-Bot + private webhook"
+                                        : selectedDiscordBindingParts.channelId
+                                            ? `Discord channel ${selectedDiscordBindingParts.channelId}`
+                                            : "STFC-Tool-Bot bound channel",
+                            discord_guild_id: selectedDiscordBindingParts.guildId,
+                            discord_channel_id: selectedDiscordBindingParts.channelId,
+                            discord_delivery_mode: discordDeliveryMode,
+                            discord_webhook_url:
+                                discordDeliveryMode === "STFC-Tool-Bot"
+                                    ? null
+                                    : discordWebhookUrl.trim() || null,
                             note: note.trim() || null,
                         }),
                     },
@@ -495,7 +576,7 @@ export function TerritoryRefresh() {
             }
 
             setReminderMessage(
-                `Saved ${saved} TC reminder${saved === 1 ? "" : "s"}. SwatBot will post each one when its alert window is due.`,
+                `Saved ${saved} TC reminder${saved === 1 ? "" : "s"}. Each repeats weekly and will post when its alert window is due.`,
             );
             setSelectedSlotIds([]);
             await reminders.refetch();
@@ -512,6 +593,9 @@ export function TerritoryRefresh() {
         note,
         reminderOffsets,
         reminders,
+        discordDeliveryMode,
+        discordWebhookUrl,
+        selectedDiscordBindingParts,
         selectedSlots,
         startsAt,
         territoryType,
@@ -615,14 +699,23 @@ export function TerritoryRefresh() {
                                 <Alert severity="info">
                                     <Stack spacing={1.5}>
                                         <Typography variant="body2">
-                                            Discord delivery is handled by SwatBot. Generate a
-                                            one-time bind code here, then run the shown command in
-                                            the Discord channel that should receive TC alerts.
-                                            Saved reminders are queued and posted when their alert
-                                            window is due; they are not sent immediately unless an
-                                            offset is already due.
+                                            Discord delivery can use STFC-Tool-Bot, a private Discord
+                                            webhook, or both. STFC-Tool-Bot needs the one-time bind code
+                                            below. A private webhook is saved server-side and is not
+                                            shown again after the reminder is created. Saved alerts
+                                            repeat weekly.
                                         </Typography>
                                         <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ xs: "stretch", sm: "center" }}>
+                                            <Button
+                                                component={Link}
+                                                href="https://discord.com/activities/1193665811311771688"
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                variant="contained"
+                                                size="small"
+                                            >
+                                                Add STFC-Tool-Bot
+                                            </Button>
                                             <Button
                                                 variant="outlined"
                                                 size="small"
@@ -751,13 +844,57 @@ export function TerritoryRefresh() {
                                         />
 
                                         <TextField
+                                            select
                                             label="Discord delivery"
                                             size="small"
-                                            value="SwatBot bound channel"
-                                            InputProps={{ readOnly: true }}
-                                            helperText="Generate a bind code above, then run /tc-bind-code in Discord."
-                                        />
+                                            value={discordDeliveryMode}
+                                            onChange={(e) => setDiscordDeliveryMode(e.target.value as "STFC-Tool-Bot" | "webhook" | "both")}
+                                            helperText="Choose where this reminder should post."
+                                        >
+                                            <MenuItem value="STFC-Tool-Bot">STFC-Tool-Bot bound channel</MenuItem>
+                                            <MenuItem value="webhook">Private webhook only</MenuItem>
+                                            <MenuItem value="both">STFC-Tool-Bot + private webhook</MenuItem>
+                                        </TextField>
                                     </Box>
+
+                                    {discordDeliveryMode !== "webhook" ? (
+                                        <TextField
+                                            select
+                                            label="SwatBot destination"
+                                            size="small"
+                                            fullWidth
+                                            value={selectedDiscordBinding}
+                                            onChange={(e) => setSelectedDiscordBinding(e.target.value)}
+                                            helperText={
+                                                activeDiscordBindings.length
+                                                    ? "Choose the Discord server/channel that should receive this reminder."
+                                                    : "No SwatBot channel is bound yet. Generate a bind code and run /tc-bind-code in Discord."
+                                            }
+                                            disabled={!activeDiscordBindings.length}
+                                        >
+                                            {activeDiscordBindings.map((binding) => (
+                                                <MenuItem
+                                                    key={`${binding.guild_id}:${binding.channel_id}`}
+                                                    value={`${binding.guild_id}:${binding.channel_id}`}
+                                                >
+                                                    Guild {binding.guild_id} / channel {binding.channel_id}
+                                                </MenuItem>
+                                            ))}
+                                        </TextField>
+                                    ) : null}
+
+                                    {discordDeliveryMode !== "STFC-Tool-Bot" ? (
+                                        <TextField
+                                            label="Discord webhook URL"
+                                            type="password"
+                                            size="small"
+                                            fullWidth
+                                            value={discordWebhookUrl}
+                                            onChange={(e) => setDiscordWebhookUrl(e.target.value)}
+                                            placeholder="https://discord.com/api/webhooks/..."
+                                            helperText="Create this in Discord channel settings. The URL is stored locally and hidden from the reminder list."
+                                        />
+                                    ) : null}
 
                                     <Box>
                                         <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>
@@ -848,11 +985,23 @@ export function TerritoryRefresh() {
                                                             </Stack>
                                                         </TableCell>
                                                         <TableCell>
-                                                            {rem.discord_channel_label ? (
-                                                                <Typography variant="body2">{rem.discord_channel_label}</Typography>
-                                                            ) : (
-                                                                <Typography variant="caption" color="text.secondary">SwatBot bound channel</Typography>
-                                                            )}
+                                                            <Typography variant="body2">
+                                                                {rem.discord_delivery_mode === "webhook"
+                                                                    ? "Private webhook"
+                                                                    : rem.discord_delivery_mode === "both"
+                                                                        ? "STFC-Tool-Bot + webhook"
+                                                                        : rem.discord_channel_label || "STFC-Tool-Bot bound channel"}
+                                                            </Typography>
+                                                            {rem.discord_channel_id ? (
+                                                                <Typography variant="caption" color="text.secondary" display="block">
+                                                                    channel {rem.discord_channel_id}
+                                                                </Typography>
+                                                            ) : null}
+                                                            {rem.has_discord_webhook ? (
+                                                                <Typography variant="caption" color="text.secondary">
+                                                                    webhook saved
+                                                                </Typography>
+                                                            ) : null}
                                                         </TableCell>
                                                         <TableCell>
                                                             {rem.posted_discord_at ? (

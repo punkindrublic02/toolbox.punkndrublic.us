@@ -1,3 +1,4 @@
-fastmcp==3.2.4
+fastmcp==0.139.2
 griffe<2
-starlette==0.47.0
+starlette==0.0.26
+python-multipart>=0.026

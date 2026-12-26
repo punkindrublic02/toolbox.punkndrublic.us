@@ -1249,13 +1249,21 @@ def battle_evidence(
     event_id: int | None = None,
     player: str | None = None,
     ship: str | None = None,
+    battle_type: str | None = None,
+    target_family: str | None = None,
+    opponent: str | None = None,
     comparison_key: str | None = None,
+    min_quality_score: int = 0,
     limit: int = 25,
 ):
     """Return evidence-ready battle rows with quality, cohort strength, metrics, and evidence note."""
     player = _text_or_none(player)
     ship = _text_or_none(ship)
+    battle_type = _text_or_none(battle_type)
+    target_family = _text_or_none(target_family)
+    opponent = _text_or_none(opponent)
     comparison_key = _text_or_none(comparison_key)
+    min_quality_score = max(0, min(int(min_quality_score), 100))
     limit = max(1, min(int(limit), 100))
     with connect(read_only=True) as conn:
         rows = conn.execute("""
@@ -1312,6 +1320,10 @@ def battle_evidence(
             WHERE (? IS NULL OR bq.event_id = ?)
               AND (? IS NULL OR COALESCE(bq.initiator_name, bq.target_name, '') LIKE ?)
               AND (? IS NULL OR COALESCE(bq.initiator_ship_name, bq.target_ship_name, '') LIKE ?)
+              AND (? IS NULL OR bq.battle_type = ?)
+              AND (? IS NULL OR bq.target_family LIKE ?)
+              AND (? IS NULL OR COALESCE(bq.target_name, bq.target_ship_name, '') LIKE ?)
+              AND COALESCE(bq.quality_score, 0) >= ?
               AND (? IS NULL OR (
                 COALESCE(bq.encounter_family, '') || '|' ||
                 COALESCE(bq.initiator_ship_name, bq.target_ship_name, '') || '|' ||
@@ -1323,7 +1335,48 @@ def battle_evidence(
             event_id, event_id,
             player, _like(player),
             ship, _like(ship),
+            battle_type, battle_type,
+            target_family, _like(target_family),
+            opponent, _like(opponent),
+            min_quality_score,
             comparison_key, comparison_key,
+            limit,
+        )).fetchall()
+        return [dict(r) for r in rows]
+
+@mcp.tool()
+def pvp_battle_evidence(
+    player: str | None = None,
+    ship: str | None = None,
+    opponent_ship: str | None = None,
+    opponent: str | None = None,
+    min_quality_score: int = 0,
+    limit: int = 25,
+):
+    """Return PvP-only evidence with opponent, outcome, trade quality, hull cost, crit pressure, and mitigation split."""
+    player = _text_or_none(player)
+    ship = _text_or_none(ship)
+    opponent_ship = _text_or_none(opponent_ship)
+    opponent = _text_or_none(opponent)
+    min_quality_score = max(0, min(int(min_quality_score), 100))
+    limit = max(1, min(int(limit), 100))
+    with connect(read_only=True) as conn:
+        rows = conn.execute("""
+            SELECT *
+            FROM stfc_pvp_battle_evidence
+            WHERE (? IS NULL OR COALESCE(player_name, display_name, '') LIKE ?)
+              AND (? IS NULL OR COALESCE(ship_name, '') LIKE ?)
+              AND (? IS NULL OR COALESCE(opponent_ship_name, '') LIKE ?)
+              AND (? IS NULL OR COALESCE(opponent_name, '') LIKE ?)
+              AND COALESCE(quality_score, 0) >= ?
+            ORDER BY battle_time DESC, event_id DESC
+            LIMIT ?
+        """, (
+            player, _like(player),
+            ship, _like(ship),
+            opponent_ship, _like(opponent_ship),
+            opponent, _like(opponent),
+            min_quality_score,
             limit,
         )).fetchall()
         return [dict(r) for r in rows]

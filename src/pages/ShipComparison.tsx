@@ -30,6 +30,7 @@ import ShareIcon from "@mui/icons-material/Share";
 import UploadFileIcon from "@mui/icons-material/UploadFile";
 
 import { Frame } from "../components/Frame";
+import { SendCrewToMod } from "../combatlog/components/SendCrewToMod";
 import { GameAssetAvatar } from "../components/GameAssetAvatar";
 import { LOCAL_SYNC_BASE_URL } from "../combatlog/components/CombatLog";
 import { GameData, lookupTranslation } from "../combatlog/util/gameData";
@@ -319,9 +320,10 @@ export function ShipComparison() {
         headers: trimmedAccessToken ? { Authorization: `Bearer ${trimmedAccessToken}` } : {},
       });
       if (!response.ok) throw new Error(`Could not load observed battle stats: ${response.status}`);
-      return (await response.json()) as { count: number; results: CrewResult[] };
+      return (await response.json()) as { count: number; results: CrewResult[]; analysis_status?:string; pending_events?:number; total_events?:number };
     },
     enabled: databaseEvidenceEnabled,
+    refetchInterval: query => query.state.data?.analysis_status === 'updating' ? 3000 : false,
   });
 
   const tokenStatus = useQuery({
@@ -673,8 +675,11 @@ export function ShipComparison() {
           </Stack>
         </Paper>
 
+        {observedStats.data?.analysis_status === 'updating' && <Alert severity="info">
+          Updating battle analysis: {observedStats.data.pending_events} of {observedStats.data.total_events} events remaining.
+        </Alert>}
         <ObservedResults
-          loading={observedStats.isFetching}
+          loading={observedStats.isFetching || observedStats.data?.analysis_status === 'updating'}
           error={observedStats.error}
           enabled={databaseEvidenceEnabled || uploadedBattles.length > 0}
           results={observedResults}
@@ -1110,17 +1115,8 @@ function FleetPresetStaging({
                       >
                         Copy JSON
                       </Button>
-                      {canUseModPreset ? (
-                        <Button
-                          size="small"
-                          color="success"
-                          variant="contained"
-                          disabled={missing.length > 0 || sendingSide !== null}
-                          onClick={() => void sendSlot1(side, payload)}
-                        >
-                          {sendingSide === side ? "Sending..." : "Send to Mod Slot 1"}
-                        </Button>
-                      ) : null}
+                      <SendCrewToMod crew={payload.crew} valid={missing.length === 0} token={accessToken}
+                        base={LOCAL_SYNC_BASE_URL} name={payload.preset_name}/>
                     </Stack>
                   </Stack>
                 </Box>

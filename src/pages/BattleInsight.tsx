@@ -26,6 +26,9 @@ import { LOCAL_SYNC_BASE_URL } from "../combatlog/components/CombatLog";
 const TOKEN_KEY = "stfcBattleAccessToken";
 
 type BattleInsightResponse = {
+  analysis_status?: string;
+  pending_events?: number;
+  total_events?: number;
   mode?: "scored" | "parsed_only";
   data_quality?: {
     scored_evidence_available?: boolean;
@@ -72,6 +75,12 @@ function signedPoints(value: unknown) {
   return `${number > 0 ? "+" : ""}${(number * 100).toFixed(1)} pts`;
 }
 
+function yesNo(value: unknown) {
+  if (value === true || value === 1) return "yes";
+  if (value === false || value === 0) return "no";
+  return "unknown";
+}
+
 function shortText(value: unknown, limit = 180) {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   if (!text) return "";
@@ -113,11 +122,13 @@ export function BattleInsight() {
       return response.json() as Promise<BattleInsightResponse>;
     },
     enabled: !!id && !!trimmedAccessToken,
+    refetchInterval: (query) => query.state.data?.analysis_status === "updating" ? 3000 : false,
   });
 
   const facts = insight.data?.battle_facts;
   const history = insight.data?.historical_context;
   const evidence = facts?.evidence ?? {};
+  const pvp = facts?.pvp ?? null;
   const deltas = history?.deltas_vs_cohort ?? {};
   const scoreRank = history?.rank?.score ?? {};
   const hullRank = history?.rank?.hull_efficiency ?? {};
@@ -201,7 +212,10 @@ export function BattleInsight() {
 
         {!trimmedAccessToken ? <Alert severity="info">Enter your access token to load this battle insight.</Alert> : null}
         {copyMessage ? <Alert severity="success">{copyMessage}</Alert> : null}
-        {insight.isFetching ? <LinearProgress /> : null}
+        {insight.isFetching || insight.data?.analysis_status === "updating" ? <LinearProgress /> : null}
+        {insight.data?.analysis_status === "updating" && <Alert severity="info">
+          History updating: {insight.data.pending_events} of {insight.data.total_events} battles awaiting scores.
+        </Alert>}
         {insight.isError ? <Alert severity="error">{insight.error instanceof Error ? insight.error.message : "Could not load insight"}</Alert> : null}
         {insight.data?.data_quality?.warning ? <Alert severity="warning">{insight.data.data_quality.warning}</Alert> : null}
 
@@ -240,6 +254,39 @@ export function BattleInsight() {
               </CardContent>
             </Card>
 
+            {facts.battle_type === "pvp" ? (
+              <Card variant="outlined" sx={{ borderRadius: 1 }}>
+                <CardContent>
+                  <Stack spacing={1.5}>
+                    <Stack direction={{ xs: "column", md: "row" }} spacing={1} alignItems={{ xs: "flex-start", md: "center" }}>
+                      <Box sx={{ flexGrow: 1 }}>
+                        <Typography variant="h6">PvP Trade Check</Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          Selected side: {pvp?.selected_side ?? facts.side ?? "unknown"} · Opponent: {facts.opponent?.player_name ?? "unknown"} · {facts.opponent?.ship_name ?? facts.target_family ?? "unknown ship"}{facts.opponent?.ship_level ? ` L${facts.opponent.ship_level}` : ""}
+                        </Typography>
+                      </Box>
+                      <Chip size="small" color={pvp?.damage_trade_good ? "success" : "warning"} label={String(pvp?.trade_result ?? "unknown").replace(/_/g, " ")} />
+                    </Stack>
+                    {pvp?.pvp_warning ? (
+                      <Alert severity="warning">{pvp.pvp_warning}</Alert>
+                    ) : (
+                      <Alert severity="success">This PvP sample passed the basic outcome and damage-trade checks.</Alert>
+                    )}
+                    <Grid container spacing={1}>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Selected side won" value={yesNo(pvp?.analytics_ship_wins)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Player survived" value={yesNo(pvp?.player_survived)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Opponent destroyed" value={yesNo(pvp?.opponent_destroyed ?? pvp?.target_destroyed)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Attacks taken" value={compactNumber(facts.attacks_taken, 0)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Crit taken" value={pct(facts.crit_rate_taken)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Apex mit" value={pct(facts.apex_mitigation_pct)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="ISO mit" value={pct(facts.iso_mitigation_pct)} /></Grid>
+                      <Grid size={{ xs: 6, md: 3 }}><Metric label="Hull damage" value={compactNumber(facts.hull_damage_taken)} /></Grid>
+                    </Grid>
+                  </Stack>
+                </CardContent>
+              </Card>
+            ) : null}
+
             <Grid container spacing={2}>
               <Grid size={{ xs: 12, lg: 7 }}>
                 <Card variant="outlined" sx={{ borderRadius: 1, height: "100%" }}>
@@ -259,6 +306,12 @@ export function BattleInsight() {
                         <Grid size={{ xs: 6, md: 3 }}><Metric label="Net hull loss" value={signedPct(deltas.net_hull_damage_pct)} /></Grid>
                         <Grid size={{ xs: 6, md: 3 }}><Metric label="Mitigation" value={signedPoints(deltas.mitigation_points)} /></Grid>
                         <Grid size={{ xs: 6, md: 3 }}><Metric label="Crit rate" value={signedPoints(deltas.crit_rate_points)} /></Grid>
+                        {facts.battle_type === "pvp" ? (
+                          <>
+                            <Grid size={{ xs: 6, md: 3 }}><Metric label="Crit taken" value={signedPoints(deltas.crit_rate_taken_points)} /></Grid>
+                            <Grid size={{ xs: 6, md: 3 }}><Metric label="Apex mit" value={signedPoints(deltas.apex_mitigation_points)} /></Grid>
+                          </>
+                        ) : null}
                       </Grid>
                       <Divider />
                       <Stack spacing={0.75}>

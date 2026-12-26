@@ -6,6 +6,8 @@ import {
 } from "./combatLog";
 import { lookupComponent, GameData } from "./combatLog";
 import type { ShipComponentWeapon } from "../../util/gameData";
+import { attackDamage } from "./attackDamage";
+import type { CombatLogHullMelt } from "./battleLog";
 
 export interface CombatLogTime {
   round: number;
@@ -26,6 +28,10 @@ export interface DamageSample {
   iso_damage: number;
   iso_mitigated: number;
   iso_mitigation: number; // In percent
+  polaron_damage: number;
+  polaron_mitigated: number;
+  infusion_damage: number;
+  infusion_mitigated: number;
   apex_mitigated: number;
   apex_mitigation: number; // In percent
   all_mitigation: number; // In percent
@@ -121,6 +127,8 @@ export interface ShipStats {
   hhpDepleted: EmptyEventSample[];
   shpDepleted: EmptyEventSample[];
   hullRepairs: HullRepairSample[];
+  hullMeltOut: CombatLogHullMelt[];
+  hullMeltIn: CombatLogHullMelt[];
 
   // Per-weapon stats
   weapons: { [weaponId: number]: DamageSample[] };
@@ -136,6 +144,8 @@ function emptyShipStats(): ShipStats {
     hhpDepleted: [],
     shpDepleted: [],
     hullRepairs: [],
+    hullMeltOut: [],
+    hullMeltIn: [],
     weapons: {},
   };
 }
@@ -171,6 +181,13 @@ export function gatherStats(
   const hitPoints: { [shipId: string]: { shp: number; hhp: number } } = {};
 
   battleLog.forEach((round, roundIndex) => {
+    for (const melt of round.hullMelts ?? []) {
+      getShipStats(result, melt.ship).hullMeltOut.push(melt);
+      getShipStats(result, melt.target).hullMeltIn.push(melt);
+      if (hitPoints[melt.target]) {
+        hitPoints[melt.target].hhp -= melt.damage_taken_hhp;
+      }
+    }
     round.hullRepairs.forEach((repair, repairIndex) => {
       const t: CombatLogTime = {
         round: roundIndex + 1,
@@ -213,14 +230,10 @@ export function gatherStats(
             const weapon = getWeaponStats(result, event.ship, event.weapon);
 
             // Compute attack properties
-            const damage_total =
-              event.damage_taken_hull +
-              event.damage_taken_shield +
-              event.damage_std_mitigated +
-              event.damage_iso_mitigated +
-              event.damage_apex_mitigated;
-            const damage_iso_total = event.damage_iso_unmitigated + event.damage_iso_mitigated;
-            const damage_std_total = damage_total - damage_iso_total;
+            const channels = attackDamage(event);
+            const damage_total = channels.total;
+            const damage_iso_total = channels.iso;
+            const damage_std_total = channels.standard;
             const damage_before_apex =
               event.damage_taken_hull + event.damage_taken_shield + event.damage_apex_mitigated;
 
@@ -230,11 +243,15 @@ export function gatherStats(
               t,
               std_damage: damage_std_total,
               iso_damage: damage_iso_total,
+              polaron_damage: channels.polaron,
+              polaron_mitigated: channels.polaronMitigated,
+              infusion_damage: channels.infusion,
+              infusion_mitigated: channels.infusionMitigated,
 
               hhp: event.damage_taken_hull,
               shp: event.damage_taken_shield,
               crit: event.crit,
-              damageMultiplier: damage_total / ((damage_base_min + damage_base_max) / 2),
+              damageMultiplier: damage_base_min + damage_base_max > 0 ? damage_std_total / ((damage_base_min + damage_base_max) / 2) : NaN,
               std_mitigated: event.damage_std_mitigated,
               std_mitigation: event.damage_std_mitigated / damage_std_total,
               iso_mitigated: event.damage_iso_mitigated,
@@ -329,13 +346,13 @@ export const stdMitigationTotal = (ship: CombatLogShip, parsedData: CombatLogPar
     (x) => x.std_mitigated,
   ).sum;
 
-  return std_damage > 0 ? std_mitigated / std_damage : NaN;
+  return std_damage >= 1 ? std_mitigated / std_damage : NaN;
 };
 
 export const stdMitigationStats = (ship: CombatLogShip, parsedData: CombatLogParsedData) => {
   return getStats(
     parsedData.stats.ships[ship.shipId].damageIn,
-    (x) => x.std_damage > 0,
+    (x) => x.std_damage >= 1,
     (x) => x.std_mitigated / x.std_damage,
   );
 };
@@ -409,20 +426,22 @@ export const stdDamageMultiplierTotal = (
   baseRoll: number,
   crit: boolean,
 ) => {
+  const eligible = (x: DamageSample) => x.crit === crit && x.std_damage >= 1 &&
+    x.base_min * (1 - baseRoll) + x.base_max * baseRoll > 0;
   const std_min_base_damage = getStats(
     parsedData.stats.ships[ship.shipId].damageOut,
-    (x) => x.crit == crit,
+    eligible,
     (x) => x.base_min,
   ).sum;
   const std_max_base_damage = getStats(
     parsedData.stats.ships[ship.shipId].damageOut,
-    (x) => x.crit == crit,
+    eligible,
     (x) => x.base_max,
   ).sum;
-  const std_base_damage = std_min_base_damage * baseRoll + std_max_base_damage * (1 - baseRoll);
+  const std_base_damage = std_min_base_damage * (1 - baseRoll) + std_max_base_damage * baseRoll;
   const std_damage = getStats(
     parsedData.stats.ships[ship.shipId].damageOut,
-    (x) => x.crit == crit,
+    eligible,
     (x) => x.std_damage,
   ).sum;
 
@@ -437,8 +456,8 @@ export const stdDamageMultiplierStats = (
 ) => {
   return getStats(
     parsedData.stats.ships[ship.shipId].damageOut,
-    (x) => x.crit == crit,
-    (x) => x.std_damage / (x.base_min * baseRoll + x.base_max * (1 - baseRoll)),
+    (x) => x.crit === crit && x.std_damage >= 1 && x.base_min * (1 - baseRoll) + x.base_max * baseRoll > 0,
+    (x) => x.std_damage / (x.base_min * (1 - baseRoll) + x.base_max * baseRoll),
   );
 };
 
@@ -460,7 +479,7 @@ export const isoDamageMultiplierTotal = (ship: CombatLogShip, parsedData: Combat
 export const isoDamageMultiplierStats = (ship: CombatLogShip, parsedData: CombatLogParsedData) => {
   return getStats(
     parsedData.stats.ships[ship.shipId].damageOut,
-    (x) => x.std_damage > 0,
+    (x) => x.std_damage >= 1,
     (x) => x.iso_damage / x.std_damage,
   );
 };
@@ -480,10 +499,10 @@ export const allDamageMultiplier = (ship: CombatLogShip, parsedData: CombatLogPa
   const total_damage = getStats(
     parsedData.stats.ships[ship.shipId].damageOut,
     (x) => true,
-    (x) => x.std_damage + x.iso_damage,
+    (x) => x.std_damage + x.iso_damage + x.polaron_damage + x.infusion_damage,
   ).sum;
 
-  return total_damage > 0 ? total_damage / std_base_damage : NaN;
+  return total_damage > 0 && std_base_damage > 0 ? total_damage / std_base_damage : NaN;
 };
 
 export const shotsOut = (
@@ -528,7 +547,7 @@ export const hullDamageOut = (ship: CombatLogShip, parsedData: CombatLogParsedDa
     parsedData.stats.ships[ship.shipId].damageOut,
     (x) => true,
     (x) => x.hhp,
-  ).sum;
+  ).sum + (parsedData.stats.ships[ship.shipId].hullMeltOut ?? []).reduce((sum, melt) => sum + melt.damage_taken_hhp, 0);
 };
 
 export const hullDamageIn = (ship: CombatLogShip, parsedData: CombatLogParsedData) => {
@@ -536,7 +555,7 @@ export const hullDamageIn = (ship: CombatLogShip, parsedData: CombatLogParsedDat
     parsedData.stats.ships[ship.shipId].damageIn,
     (x) => true,
     (x) => x.hhp,
-  ).sum;
+  ).sum + (parsedData.stats.ships[ship.shipId].hullMeltIn ?? []).reduce((sum, melt) => sum + melt.damage_taken_hhp, 0);
 };
 
 export const shpDepleted = (ship: CombatLogShip, parsedData: CombatLogParsedData) => {

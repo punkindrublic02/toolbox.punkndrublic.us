@@ -42,6 +42,7 @@ export interface RawBridgeOfficer {
 }
 
 export interface RawFleetInfo {
+  ship_cosmetics?: Record<string,number>;
   uid: PlayerId;
   last_update_time: string;
   battle_start_time: string;
